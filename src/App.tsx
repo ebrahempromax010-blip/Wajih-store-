@@ -120,7 +120,11 @@ export default function App() {
   const [stockAlerts, setStockAlerts] = useState<StockAlertSubscription[]>(
     initialCache.stockAlerts || []
   );
-  const [adminPin, setAdminPin] = useState<string>(initialCache.adminPin || DEFAULT_ADMIN_PIN);
+  const [adminPin, setAdminPin] = useState<string>(
+    initialCache.adminPin && initialCache.adminPin !== '1020304050'
+      ? initialCache.adminPin
+      : DEFAULT_ADMIN_PIN
+  );
 
   // User local state
   const [lang, setLang] = useState<Language>(initialPrefs.lang);
@@ -271,7 +275,11 @@ export default function App() {
       if (Array.isArray(c.stockAlerts)) {
         setStockAlerts(c.stockAlerts);
       }
-      if (typeof c.adminPin === 'string' && c.adminPin.length === 10) {
+      if (
+        typeof c.adminPin === 'string' &&
+        c.adminPin.length === 10 &&
+        c.adminPin !== '1020304050'
+      ) {
         setAdminPin(c.adminPin);
       }
     });

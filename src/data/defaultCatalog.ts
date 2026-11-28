@@ -54,7 +54,7 @@ export const DEFAULT_STORE_SETTINGS: StoreSettings = {
   customWallpapers: [],
 };
 
-export const DEFAULT_ADMIN_PIN = '1020304050';
+export const DEFAULT_ADMIN_PIN = '5263495234';
 
 export const DEFAULT_TICKER_NEWS: TickerNewsItem[] = [
   {

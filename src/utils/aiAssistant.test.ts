@@ -12,6 +12,7 @@ test('AI strictly refuses to reveal Admin PIN or admin secrets', () => {
   });
   assert.equal(reply.matchedByKnowledgeBase, true);
   assert.ok(reply.text.includes('محمية'));
+  assert.equal(reply.text.includes('5263495234'), false);
   assert.equal(reply.text.includes('1020304050'), false);
 });
 
