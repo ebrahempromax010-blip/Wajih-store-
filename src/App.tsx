@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   DEFAULT_ADMIN_PIN,
   DEFAULT_PRODUCTS,
@@ -7,12 +7,20 @@ import {
   DEFAULT_WALLPAPERS,
   OFFICIAL_LOGO_URL,
 } from './data/defaultCatalog';
-import { saveCloudData, subscribeCloudData } from './lib/firebase';
+import { AI_KNOWLEDGE_VERSION, DEFAULT_AI_KNOWLEDGE_BASE } from './data/aiKnowledgeBase';
+import {
+  FIREBASE_PROJECT_ID,
+  saveCloudData,
+  subscribeCloudData,
+  verifyCloudConnection,
+} from './lib/firebase';
 import type {
   AccentColor,
+  AiKnowledgeItem,
   BrandCategory,
   CartItem,
   ChatMessage,
+  CloudSyncStatus,
   Language,
   Order,
   OrderStatus,
@@ -26,6 +34,7 @@ import type {
   UserNotification,
   UserReport,
 } from './types/store';
+import { mergeAiKnowledgeWithDefaults } from './utils/aiAssistant';
 import {
   filterProducts,
   isDarkEffectiveTheme,
@@ -120,6 +129,21 @@ export default function App() {
   const [stockAlerts, setStockAlerts] = useState<StockAlertSubscription[]>(
     initialCache.stockAlerts || []
   );
+  const [aiKnowledgeBase, setAiKnowledgeBase] = useState<AiKnowledgeItem[]>(() => {
+    const cachedKb = Array.isArray(initialCache.aiKnowledgeBase) ? initialCache.aiKnowledgeBase : [];
+    const usableCached =
+      initialCache.aiKnowledgeVersion === AI_KNOWLEDGE_VERSION
+        ? cachedKb
+        : cachedKb.filter((i) => i.isCustom);
+    return mergeAiKnowledgeWithDefaults(usableCached, DEFAULT_AI_KNOWLEDGE_BASE);
+  });
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>({
+    state: 'connecting',
+    fromCache: true,
+    knowledgeCount: DEFAULT_AI_KNOWLEDGE_BASE.length,
+    projectId: FIREBASE_PROJECT_ID,
+  });
+  const autoSeededCloudRef = useRef(false);
   const [adminPin, setAdminPin] = useState<string>(
     initialCache.adminPin && initialCache.adminPin !== '1020304050'
       ? initialCache.adminPin
@@ -163,7 +187,7 @@ export default function App() {
     {
       id: 'welcome-1',
       sender: 'ai',
-      text: 'أهلاً بيك يا فندم في وجيه ستور - وجيه لخدمات المحمول! ❤️📱\nأنا مساعد وجيه الذكي، اسألني عن أي موبايل، سعره في السوق المصري، حالة الضريبة والشهور، أو قولي ميزانيتك وأنا أرشحلك الأنسب فوراً.',
+      text: 'أهلاً بيك يا فندم في وجيه ستور - وجيه لخدمات المحمول! ❤️📱\nأنا "جيفي" مساعد وجيه الذكي البشري، اسألني عن أي موبايل، سعره في السوق المصري، حالة الضريبة والشهور، أو قولي ميزانيتك وأنا أرشحلك الأنسب فوراً (ومتنساش تضحك معايا لو حبيت 😂💛).',
       timestamp: new Date().toISOString(),
     },
   ]);
@@ -230,6 +254,8 @@ export default function App() {
         orders,
         userReports,
         stockAlerts,
+        aiKnowledgeBase,
+        aiKnowledgeVersion: AI_KNOWLEDGE_VERSION,
         adminPin,
       };
       localStorage.setItem(LOCAL_CACHE_KEY, JSON.stringify(cache));
@@ -245,44 +271,102 @@ export default function App() {
     orders,
     userReports,
     stockAlerts,
+    aiKnowledgeBase,
     adminPin,
   ]);
 
-  // Subscribe to Firebase Firestore real-time cloud sync
+  // Subscribe to Firebase Firestore real-time cloud sync (shared across ALL users worldwide)
   useEffect(() => {
-    const unsub = subscribeCloudData((cloud) => {
-      const c = cloud as Partial<StoreCloudData>;
-      if (c.settings) {
-        setSettings({ ...DEFAULT_STORE_SETTINGS, ...c.settings });
+    const unsub = subscribeCloudData(
+      (cloud, meta) => {
+        const c = (cloud || {}) as Partial<StoreCloudData>;
+        if (c.settings) {
+          setSettings({ ...DEFAULT_STORE_SETTINGS, ...c.settings });
+        }
+        const nextDeletedIds = Array.isArray(c.deletedDefaultIds) ? c.deletedDefaultIds : [];
+        if (Array.isArray(c.deletedDefaultIds)) {
+          setDeletedDefaultIds(nextDeletedIds);
+        }
+        if (Array.isArray(c.deletedProductsHistory)) {
+          setDeletedProductsHistory(c.deletedProductsHistory);
+        }
+        if (Array.isArray(c.products)) {
+          setProducts(mergeCatalogWithDefaults(DEFAULT_PRODUCTS, c.products, nextDeletedIds));
+        }
+        if (Array.isArray(c.tickerNews) && c.tickerNews.length > 0) {
+          setTickerNews(c.tickerNews);
+        }
+        if (Array.isArray(c.orders)) {
+          setOrders(c.orders);
+        }
+        if (Array.isArray(c.userReports)) {
+          setUserReports(c.userReports);
+        }
+        if (Array.isArray(c.stockAlerts)) {
+          setStockAlerts(c.stockAlerts);
+        }
+        if (
+          typeof c.adminPin === 'string' &&
+          c.adminPin.length === 10 &&
+          c.adminPin !== '1020304050'
+        ) {
+          setAdminPin(c.adminPin);
+        }
+
+        const cloudKb = Array.isArray(c.aiKnowledgeBase) ? c.aiKnowledgeBase : [];
+        const cloudVersion = typeof c.aiKnowledgeVersion === 'number' ? c.aiKnowledgeVersion : 0;
+
+        let activeKb: AiKnowledgeItem[];
+        if (cloudVersion >= AI_KNOWLEDGE_VERSION && cloudKb.length > 0) {
+          activeKb = cloudKb;
+        } else {
+          // Preserve any custom admin Q&As while upgrading/seeding the full 660+ Q&As
+          const customCloudItems = cloudKb.filter((i) => i.isCustom);
+          activeKb = mergeAiKnowledgeWithDefaults(customCloudItems, DEFAULT_AI_KNOWLEDGE_BASE);
+        }
+        setAiKnowledgeBase(activeKb);
+
+        setCloudSyncStatus({
+          state: meta.fromCache ? 'connecting' : 'synced',
+          fromCache: meta.fromCache,
+          lastSyncedAt: new Date().toISOString(),
+          knowledgeCount: activeKb.length,
+          projectId: FIREBASE_PROJECT_ID,
+        });
+
+        // Auto-seed the complete 660+ Q&A KB & missing store defaults to Firestore on server connection
+        // so EVERY user globally receives the exact same Q&As, emojis, and store info!
+        if (!meta.fromCache && !autoSeededCloudRef.current) {
+          const needsSeed =
+            !meta.exists ||
+            cloudKb.length === 0 ||
+            cloudVersion < AI_KNOWLEDGE_VERSION ||
+            !c.settings ||
+            !Array.isArray(c.tickerNews);
+
+          if (needsSeed) {
+            autoSeededCloudRef.current = true;
+            const patch: Partial<StoreCloudData> = {
+              aiKnowledgeBase: activeKb,
+              aiKnowledgeVersion: AI_KNOWLEDGE_VERSION,
+              lastUpdated: new Date().toISOString(),
+            };
+            if (!c.settings) patch.settings = DEFAULT_STORE_SETTINGS;
+            if (!Array.isArray(c.tickerNews)) patch.tickerNews = DEFAULT_TICKER_NEWS;
+            void saveCloudData(patch).catch(() => {
+              autoSeededCloudRef.current = false;
+            });
+          }
+        }
+      },
+      (err) => {
+        setCloudSyncStatus((prev) => ({
+          ...prev,
+          state: navigator.onLine ? 'error' : 'offline',
+          errorMessage: err instanceof Error ? err.message : 'Sync interrupted',
+        }));
       }
-      const nextDeletedIds = Array.isArray(c.deletedDefaultIds) ? c.deletedDefaultIds : [];
-      setDeletedDefaultIds(nextDeletedIds);
-      if (Array.isArray(c.deletedProductsHistory)) {
-        setDeletedProductsHistory(c.deletedProductsHistory);
-      }
-      if (Array.isArray(c.products)) {
-        setProducts(mergeCatalogWithDefaults(DEFAULT_PRODUCTS, c.products, nextDeletedIds));
-      }
-      if (Array.isArray(c.tickerNews) && c.tickerNews.length > 0) {
-        setTickerNews(c.tickerNews);
-      }
-      if (Array.isArray(c.orders)) {
-        setOrders(c.orders);
-      }
-      if (Array.isArray(c.userReports)) {
-        setUserReports(c.userReports);
-      }
-      if (Array.isArray(c.stockAlerts)) {
-        setStockAlerts(c.stockAlerts);
-      }
-      if (
-        typeof c.adminPin === 'string' &&
-        c.adminPin.length === 10 &&
-        c.adminPin !== '1020304050'
-      ) {
-        setAdminPin(c.adminPin);
-      }
-    });
+    );
     return () => unsub();
   }, []);
 
@@ -293,10 +377,75 @@ export default function App() {
           ...patch,
           lastUpdated: new Date().toISOString(),
         }),
-        new Promise((resolve) => setTimeout(resolve, 1200)),
+        new Promise((resolve) => setTimeout(resolve, 2500)),
       ]);
     } catch {
       // IndexedDB persistence + localStorage cache still preserve changes offline
+    }
+  };
+
+  const handleSaveAiKnowledgeBase = async (nextKb: AiKnowledgeItem[]) => {
+    setAiKnowledgeBase(nextKb);
+    await saveCloudData({
+      aiKnowledgeBase: nextKb,
+      aiKnowledgeVersion: AI_KNOWLEDGE_VERSION,
+      lastUpdated: new Date().toISOString(),
+    });
+    setCloudSyncStatus((prev) => ({
+      ...prev,
+      state: 'synced',
+      fromCache: false,
+      lastSyncedAt: new Date().toISOString(),
+      knowledgeCount: nextKb.length,
+    }));
+  };
+
+  const handleVerifyCloudSync = async (): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const merged = mergeAiKnowledgeWithDefaults(
+        aiKnowledgeBase.filter((i) => i.isCustom),
+        DEFAULT_AI_KNOWLEDGE_BASE
+      );
+      const finalList = aiKnowledgeBase.length >= merged.length ? aiKnowledgeBase : merged;
+      await saveCloudData({
+        aiKnowledgeBase: finalList,
+        aiKnowledgeVersion: AI_KNOWLEDGE_VERSION,
+        settings,
+        tickerNews,
+        lastUpdated: new Date().toISOString(),
+      });
+      const check = await verifyCloudConnection();
+      if (!check.ok || !check.exists) {
+        setCloudSyncStatus((prev) => ({
+          ...prev,
+          state: 'error',
+          errorMessage: check.error || 'تعذر الوصول إلى السيرفر',
+        }));
+        return {
+          ok: false,
+          message: `تعذر التحقق من السيرفر: ${check.error || 'تحقق من الإنترنت'}`,
+        };
+      }
+      const remoteKb = Array.isArray(check.data?.aiKnowledgeBase)
+        ? (check.data?.aiKnowledgeBase as AiKnowledgeItem[])
+        : finalList;
+      setAiKnowledgeBase(remoteKb);
+      setCloudSyncStatus({
+        state: 'synced',
+        fromCache: false,
+        lastSyncedAt: new Date().toISOString(),
+        knowledgeCount: remoteKb.length,
+        projectId: FIREBASE_PROJECT_ID,
+      });
+      return {
+        ok: true,
+        message: `تم التحقق من الاتصال المباشر بالسحابة (${FIREBASE_PROJECT_ID}) ومزامنة ${remoteKb.length} سؤال وإجابة لجميع المستخدمين ✓`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : 'فشل الاتصال بالسحابة',
+      };
     }
   };
 
@@ -708,6 +857,8 @@ export default function App() {
         onAppendMessage={(msg) => setChatMessages((prev) => [...prev, msg])}
         products={products}
         deletedProductsHistory={deletedProductsHistory}
+        knowledgeBase={aiKnowledgeBase}
+        cloudSyncStatus={cloudSyncStatus}
         settings={settings}
         lang={lang}
         onSaveBugReport={handleSaveBugReport}
@@ -831,6 +982,10 @@ export default function App() {
         userReports={userReports}
         onResolveReport={handleResolveReport}
         onDeleteReport={handleDeleteReport}
+        aiKnowledgeBase={aiKnowledgeBase}
+        cloudSyncStatus={cloudSyncStatus}
+        onSaveAiKnowledgeBase={handleSaveAiKnowledgeBase}
+        onVerifyCloudSync={handleVerifyCloudSync}
       />
     </div>
   );

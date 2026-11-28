@@ -1,7 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Bot, Send, ShoppingCart, Sparkles, X } from 'lucide-react';
-import type { ChatMessage, Language, Product, StoreSettings } from '../types/store';
-import { processCustomerMessage } from '../utils/aiAssistant';
+import { Bot, Cloud, Send, ShoppingCart, Sparkles, X } from 'lucide-react';
+import type {
+  AiKnowledgeItem,
+  ChatMessage,
+  CloudSyncStatus,
+  Language,
+  Product,
+  StoreSettings,
+} from '../types/store';
+import { findBestKnowledgeMatches, processCustomerMessage } from '../utils/aiAssistant';
 import { formatEGP } from '../utils/storeLogic';
 
 interface AIAssistantWidgetProps {
@@ -11,6 +18,8 @@ interface AIAssistantWidgetProps {
   onAppendMessage: (msg: ChatMessage) => void;
   products: Product[];
   deletedProductsHistory: Product[];
+  knowledgeBase: AiKnowledgeItem[];
+  cloudSyncStatus: CloudSyncStatus;
   settings: StoreSettings;
   lang: Language;
   onSaveBugReport: (reportText: string) => Promise<void> | void;
@@ -25,6 +34,8 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
   onAppendMessage,
   products,
   deletedProductsHistory,
+  knowledgeBase,
+  cloudSyncStatus,
   settings,
   lang,
   onSaveBugReport,
@@ -54,14 +65,18 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
     setInput('');
     setIsTyping(true);
 
+    let localResult: ReturnType<typeof processCustomerMessage> | null = null;
     try {
-      const localResult = processCustomerMessage(trimmed, {
+      localResult = processCustomerMessage(trimmed, {
         products,
         deletedProductsHistory,
         settings,
+        knowledgeBase,
       });
 
       if (localResult.matchedByKnowledgeBase) {
+        // Slight warm human typing pause
+        await new Promise((r) => setTimeout(r, 180));
         onAppendMessage({
           id: `a-${Date.now()}`,
           sender: 'ai',
@@ -80,6 +95,10 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
         void onSaveBugReport(localResult.reportMessage);
       }
 
+      const topKbMatches = findBestKnowledgeMatches(trimmed, knowledgeBase)
+        .slice(0, 6)
+        .map((m) => ({ q: m.item.question, a: m.item.answer }));
+
       // Server-side Gemini call strictly isolated from Admin PIN/secrets
       const safeStoreContext = {
         storeName: settings.storeName,
@@ -87,7 +106,12 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
         mapsUrl: settings.mapsUrl,
         openingHour: settings.openingHour,
         closingHour: settings.closingHour,
-        products: products.slice(0, 60).map((p) => ({
+        ordersWhatsApp: settings.ordersWhatsApp,
+        generalWhatsApp: settings.generalWhatsApp,
+        topKnowledgeMatches: topKbMatches,
+        partialLocalReplies: localResult.partialReplies,
+        unmatchedQuestions: localResult.unmatchedQuestions,
+        products: products.slice(0, 50).map((p) => ({
           name: p.name,
           brand: p.brand,
           condition: p.condition,
@@ -109,20 +133,26 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
         }),
       });
       const data = await res.json();
+      const combinedFallback = localResult.text
+        ? `${localResult.text}\n\n${data.reply || ''}`.trim()
+        : data.reply ||
+          'تحت أمرك يا فندم! أنا "جيفي" معاك، قولي اسم الموبايل اللي بتسأل عليه أو ميزانيتك وأنا أساعدك فوراً ❤️📱';
       onAppendMessage({
         id: `a-${Date.now()}`,
         sender: 'ai',
-        text:
-          data.reply ||
-          'تحت أمرك يا فندم! قولي اسم الموبايل اللي بتسأل عليه أو ميزانيتك وأنا أساعدك فوراً ❤️📱',
+        text: data.source === 'gemini' && data.reply ? data.reply : combinedFallback,
         timestamp: new Date().toISOString(),
+        suggestedProducts: localResult.suggestedProducts,
       });
     } catch {
       onAppendMessage({
         id: `a-${Date.now()}`,
         sender: 'ai',
-        text: 'أنا معاك يا فندم! قولي اسم الموبايل أو ميزانيتك كام وأنا هفحصلك المخزون والضريبة حالاً ❤️📱',
+        text:
+          localResult?.text ||
+          'أنا معاك يا فندم! قولي اسم الموبايل أو ميزانيتك كام وأنا هفحصلك المخزون والضريبة حالاً ❤️📱',
         timestamp: new Date().toISOString(),
+        suggestedProducts: localResult?.suggestedProducts,
       });
     } finally {
       setIsTyping(false);
@@ -132,12 +162,14 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
   const quickPrompts =
     lang === 'ar'
       ? [
+          'انت عامل ايه؟',
+          'انت زعلان فشغلك ده؟',
           'أحسن موبايل بـ 20000 جنيه؟',
           'هل الموبايلات عليها ضريبة في مصر؟',
-          'عنوانكم ومواعيد العمل إيه؟',
           'التطبيق مهنج عندي',
         ]
       : [
+          'Who are you?',
           'Best phone around 20,000 EGP?',
           'Are phones taxed in Egypt?',
           'Store address & hours?',
@@ -150,10 +182,12 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
         type="button"
         onClick={onToggle}
         className="fixed bottom-24 md:bottom-5 start-3 md:start-5 z-40 inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#111317] px-3.5 py-2 text-xs font-extrabold text-[#FFCC00] shadow-xl ring-2 ring-[#FFCC00] transition hover:scale-105"
-        aria-label={lang === 'ar' ? 'فتح مساعد وجيه الذكي' : 'Open Wageeh Smart Assistant'}
+        aria-label={lang === 'ar' ? 'فتح مساعد وجيه الذكي (جيفي)' : 'Open Wageeh Smart Assistant'}
       >
         <Bot className="h-5 w-5 shrink-0" />
-        <span className="hidden sm:inline">{lang === 'ar' ? 'مساعد وجيه الذكي' : 'Wageeh AI'}</span>
+        <span className="hidden sm:inline">
+          {lang === 'ar' ? 'جيفي · مساعد وجيه' : 'Jeevy · Wageeh AI'}
+        </span>
       </button>
 
       {/* AI Chat Drawer */}
@@ -162,10 +196,10 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
           className="fixed inset-0 z-50 flex items-end sm:items-center justify-start bg-black/60 p-0 sm:p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
-          aria-label={lang === 'ar' ? 'محادثة مساعد وجيه الذكي' : 'Wageeh AI Chat'}
+          aria-label={lang === 'ar' ? 'محادثة جيفي مساعد وجيه الذكي' : 'Wageeh AI Chat'}
         >
           <div
-            className="flex h-[85vh] sm:h-[620px] w-full sm:max-w-md flex-col overflow-hidden rounded-t-3xl sm:rounded-2xl border shadow-2xl"
+            className="flex h-[85vh] sm:h-[640px] w-full sm:max-w-md flex-col overflow-hidden rounded-t-3xl sm:rounded-2xl border shadow-2xl"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-hairline)',
@@ -174,25 +208,28 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
           >
             {/* Header */}
             <div className="flex items-center justify-between bg-[#111317] px-4 py-3.5 text-white">
-              <div className="flex items-center gap-2.5">
-                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-[#FFCC00] text-[#111317]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#FFCC00] text-[#111317]">
                   <Sparkles className="h-5 w-5" />
                 </div>
-                <div>
-                  <h2 className="text-sm font-extrabold">
-                    {lang === 'ar' ? 'مساعد وجيه الذكي' : 'Wageeh Smart Assistant'}
+                <div className="min-w-0">
+                  <h2 className="text-sm font-extrabold truncate">
+                    {lang === 'ar' ? 'جيفي — مساعد وجيه الذكي' : 'Jeevy — Wageeh Assistant'}
                   </h2>
-                  <p className="text-[11px] text-[#FFCC00]">
-                    {lang === 'ar'
-                      ? 'خبير مبيعات وأسعار وضريبة الموبايلات 24/7'
-                      : '24/7 Live Sales, Specs & Tax Expert'}
+                  <p className="text-[11px] text-[#FFCC00] flex items-center gap-1 truncate">
+                    <Cloud className="h-3 w-3 shrink-0" />
+                    <span>
+                      {lang === 'ar'
+                        ? `${knowledgeBase.length} سؤال متزامن سحابياً · رد بشري 24/7`
+                        : `${knowledgeBase.length} Cloud Q&As · ${cloudSyncStatus.state}`}
+                    </span>
                   </p>
                 </div>
               </div>
               <button
                 type="button"
                 onClick={onToggle}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-white hover:bg-white/10"
+                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white hover:bg-white/10"
                 aria-label={lang === 'ar' ? 'إغلاق المساعد الذكي' : 'Close AI chat'}
               >
                 <X className="h-5 w-5" />
@@ -287,7 +324,7 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
               ))}
               {isTyping && (
                 <div className="text-xs opacity-60 px-2">
-                  {lang === 'ar' ? 'مساعد وجيه بيكتب...' : 'Wageeh AI is typing...'}
+                  {lang === 'ar' ? 'جيفي بيكتبلك...' : 'Jeevy is typing...'}
                 </div>
               )}
               <div ref={bottomRef} />
@@ -307,7 +344,7 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 placeholder={
-                  lang === 'ar' ? 'اسأل عن أي موبايل، سعر، ضريبة، أو مشكلة...' : 'Ask about any phone, price, tax...'
+                  lang === 'ar' ? 'اسأل جيفي عن أي موبايل، ضريبة، أو هزر معاه...' : 'Ask Jeevy anything...'
                 }
                 aria-label={lang === 'ar' ? 'اكتب رسالتك لمساعد وجيه' : 'Type message to Wageeh AI'}
                 className="h-11 flex-1 rounded-xl border px-3 text-sm outline-none focus:border-[#FFCC00]"

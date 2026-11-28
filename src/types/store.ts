@@ -161,6 +161,35 @@ export interface ChatMessage {
   isOrderNotification?: boolean;
 }
 
+export type AiKnowledgeCategory =
+  | 'greetings'
+  | 'tax'
+  | 'models'
+  | 'used'
+  | 'recommendations'
+  | 'maintenance'
+  | 'accessories'
+  | 'orders';
+
+export interface AiKnowledgeItem {
+  id: string;
+  category: AiKnowledgeCategory;
+  question: string;
+  answer: string;
+  keywords: string[];
+  updatedAt?: string;
+  isCustom?: boolean;
+}
+
+export interface CloudSyncStatus {
+  state: 'connecting' | 'synced' | 'offline' | 'error';
+  fromCache: boolean;
+  lastSyncedAt?: string;
+  knowledgeCount: number;
+  projectId: string;
+  errorMessage?: string;
+}
+
 export interface StoreCloudData {
   settings: StoreSettings;
   products: Product[];
@@ -170,6 +199,9 @@ export interface StoreCloudData {
   orders: Order[];
   userReports: UserReport[];
   stockAlerts: StockAlertSubscription[];
+  aiKnowledgeBase?: AiKnowledgeItem[];
+  aiKnowledgeVersion?: number;
   adminPin?: string;
   lastUpdated?: string;
 }
+

@@ -4,6 +4,7 @@ import {
   getFirestore,
   doc,
   setDoc,
+  getDocFromServer,
   onSnapshot,
   enableIndexedDbPersistence,
   type Unsubscribe,
@@ -18,6 +19,9 @@ const firebaseConfig = {
   appId: '1:953211886019:web:82e8e11a7e3b48b9214576',
   measurementId: 'G-LBH9N2WX4D',
 };
+
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const STORE_DOC_PATH = 'wageeh_mobile_store/main_data';
 
 const app = initializeApp(firebaseConfig);
 
@@ -58,8 +62,6 @@ export function sanitizeForFirestore(value: unknown): unknown {
   return cleaned;
 }
 
-export const STORE_DOC_PATH = 'wageeh_mobile_store/main_data';
-
 function getStoreDocRef(docPath = STORE_DOC_PATH) {
   const cleanPath = String(docPath || '').trim().replace(/^\/+|\/+$/g, '');
   const parts = cleanPath.split('/').filter(Boolean);
@@ -75,8 +77,37 @@ export async function saveCloudData(data: unknown, docPath = STORE_DOC_PATH): Pr
   await setDoc(ref, safeData, { merge: true });
 }
 
+export async function verifyCloudConnection(docPath = STORE_DOC_PATH): Promise<{
+  ok: boolean;
+  exists: boolean;
+  data?: Record<string, unknown>;
+  error?: string;
+}> {
+  try {
+    const ref = getStoreDocRef(docPath);
+    const snap = await getDocFromServer(ref);
+    return {
+      ok: true,
+      exists: snap.exists(),
+      data: snap.exists() ? (snap.data() as Record<string, unknown>) : undefined,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      exists: false,
+      error: err instanceof Error ? err.message : 'Cloud verification failed',
+    };
+  }
+}
+
+export interface SnapshotMeta {
+  fromCache: boolean;
+  hasPendingWrites: boolean;
+  exists: boolean;
+}
+
 export function subscribeCloudData(
-  onData: (data: Record<string, unknown>) => void,
+  onData: (data: Record<string, unknown> | null, meta: SnapshotMeta) => void,
   onError?: (err: unknown) => void,
   docPath = STORE_DOC_PATH
 ): () => void {
@@ -91,8 +122,15 @@ export function subscribeCloudData(
       ref,
       { includeMetadataChanges: true },
       (snapshot) => {
-        if (snapshot.exists() && typeof onData === 'function') {
-          onData(snapshot.data() as Record<string, unknown>);
+        if (typeof onData === 'function') {
+          onData(
+            snapshot.exists() ? (snapshot.data() as Record<string, unknown>) : null,
+            {
+              fromCache: snapshot.metadata.fromCache,
+              hasPendingWrites: snapshot.metadata.hasPendingWrites,
+              exists: snapshot.exists(),
+            }
+          );
         }
       },
       (error) => {

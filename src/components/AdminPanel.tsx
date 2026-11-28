@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import {
   AlertTriangle,
+  Bot,
   CheckCircle2,
+  Cloud,
   Film,
   Image as ImageIcon,
   Lock,
@@ -9,6 +11,7 @@ import {
   Phone,
   Plus,
   Radio,
+  RefreshCw,
   RotateCcw,
   Shield,
   ShoppingBag,
@@ -17,6 +20,9 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AiKnowledgeCategory,
+  AiKnowledgeItem,
+  CloudSyncStatus,
   Language,
   Order,
   OrderStatus,
@@ -29,6 +35,7 @@ import type {
 } from '../types/store';
 import { formatEGP } from '../utils/storeLogic';
 import { OFFICIAL_LOGO_URL } from '../data/defaultCatalog';
+import { DEFAULT_AI_KNOWLEDGE_BASE } from '../data/aiKnowledgeBase';
 
 interface AdminPanelProps {
   isOpen: boolean;
@@ -51,9 +58,13 @@ interface AdminPanelProps {
   userReports: UserReport[];
   onResolveReport: (reportId: string) => Promise<void> | void;
   onDeleteReport: (reportId: string) => Promise<void> | void;
+  aiKnowledgeBase: AiKnowledgeItem[];
+  cloudSyncStatus: CloudSyncStatus;
+  onSaveAiKnowledgeBase: (next: AiKnowledgeItem[]) => Promise<void> | void;
+  onVerifyCloudSync: () => Promise<{ ok: boolean; message: string }>;
 }
 
-type AdminTab = 'identity' | 'products' | 'news' | 'contacts' | 'orders' | 'reports' | 'security';
+type AdminTab = 'identity' | 'products' | 'news' | 'contacts' | 'orders' | 'reports' | 'ai-kb' | 'security';
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -85,11 +96,26 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   userReports,
   onResolveReport,
   onDeleteReport,
+  aiKnowledgeBase,
+  cloudSyncStatus,
+  onSaveAiKnowledgeBase,
+  onVerifyCloudSync,
 }) => {
   const [unlocked, setUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState('');
   const [activeTab, setActiveTab] = useState<AdminTab>('identity');
+
+  // AI Knowledge Base editor state
+  const [kbCategory, setKbCategory] = useState<AiKnowledgeCategory>('greetings');
+  const [kbQuestion, setKbQuestion] = useState('');
+  const [kbAnswer, setKbAnswer] = useState('');
+  const [kbKeywords, setKbKeywords] = useState('');
+  const [kbEditingId, setKbEditingId] = useState<string | null>(null);
+  const [kbSearch, setKbSearch] = useState('');
+  const [kbFilterCat, setKbFilterCat] = useState<'all' | AiKnowledgeCategory>('all');
+  const [kbSyncLoading, setKbSyncLoading] = useState(false);
+  const [kbSyncMsg, setKbSyncMsg] = useState('');
 
   // Local draft settings
   const [draftSettings, setDraftSettings] = useState<StoreSettings>(settings);
@@ -340,6 +366,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   { k: 'contacts', ar: 'الأرقام والمواعيد', icon: <Phone className="h-4 w-4" /> },
                   { k: 'orders', ar: `الطلبات (${orders.length})`, icon: <ShoppingBag className="h-4 w-4" /> },
                   { k: 'reports', ar: `البلاغات (${userReports.filter((r) => r.status === 'open').length})`, icon: <AlertTriangle className="h-4 w-4" /> },
+                  { k: 'ai-kb', ar: `الذكاء والسحابة (${aiKnowledgeBase.length})`, icon: <Bot className="h-4 w-4" /> },
                   { k: 'security', ar: 'الأمان (PIN)', icon: <Lock className="h-4 w-4" /> },
                 ] as const
               ).map((tab) => (
@@ -1092,7 +1119,273 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 </div>
               )}
 
-              {/* TAB 7: SECURITY (10-DIGIT PIN) */}
+              {/* TAB 7: AI KNOWLEDGE BASE & FIRESTORE CLOUD SYNC */}
+              {activeTab === 'ai-kb' && (
+                <div className="space-y-5">
+                  {/* Live Firestore Cloud Connection Status Card */}
+                  <div
+                    className="rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface-muted)' }}
+                  >
+                    <div className="space-y-1">
+                      <div className="flex items-center gap-2 text-sm font-extrabold">
+                        <Cloud
+                          className={`h-5 w-5 ${
+                            cloudSyncStatus.state === 'synced' && !cloudSyncStatus.fromCache
+                              ? 'text-emerald-500'
+                              : 'text-amber-500'
+                          }`}
+                        />
+                        <span>
+                          ربط قاعدة الذكاء الاصطناعي بالسحابة العالمية (Firestore:{' '}
+                          <span className="font-mono-num">{cloudSyncStatus.projectId}</span>)
+                        </span>
+                      </div>
+                      <p className="text-xs opacity-80">
+                        المسار السحابي: <span className="font-mono-num font-bold">wageeh_mobile_store/main_data</span> · عدد الأسئلة والأجوبة المتزامنة:{' '}
+                        <span className="font-mono-num font-extrabold text-[#B58900] dark:text-[#FFCC00]">
+                          {aiKnowledgeBase.length} سؤال وجواب
+                        </span>{' '}
+                        · الحالة:{' '}
+                        <span className="font-bold">
+                          {cloudSyncStatus.state === 'synced' && !cloudSyncStatus.fromCache
+                            ? 'متصل ومحدّث لحظياً لجميع المستخدمين ✅'
+                            : cloudSyncStatus.fromCache
+                              ? 'متصل من الذاكرة المؤقتة (جاري المزامنة)'
+                              : 'جاري الاتصال بالسحابة...'}
+                        </span>
+                      </p>
+                      {kbSyncMsg && (
+                        <p className="text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
+                          {kbSyncMsg}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <button
+                        type="button"
+                        disabled={kbSyncLoading}
+                        onClick={async () => {
+                          setKbSyncLoading(true);
+                          setKbSyncMsg('');
+                          const res = await onVerifyCloudSync();
+                          setKbSyncMsg(res.message);
+                          setKbSyncLoading(false);
+                        }}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#FFCC00] px-4 py-2 text-xs font-extrabold text-[#111317] disabled:opacity-60"
+                      >
+                        <RefreshCw className={`h-4 w-4 ${kbSyncLoading ? 'animate-spin' : ''}`} />
+                        <span>فحص ومزامنة السحابة الآن</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setKbSyncLoading(true);
+                          await onSaveAiKnowledgeBase(DEFAULT_AI_KNOWLEDGE_BASE);
+                          setKbSyncMsg(
+                            `تمت استعادة ومزامنة جميع الـ ${DEFAULT_AI_KNOWLEDGE_BASE.length} سؤال وإجابة في السحابة العالمية ✓`
+                          );
+                          setKbSyncLoading(false);
+                        }}
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold hover:border-[#FFCC00]"
+                        style={{ borderColor: 'var(--border-hairline)' }}
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>مزامنة القاعدة الأساسية</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Add / Edit Q&A Form */}
+                  <form
+                    onSubmit={async (e) => {
+                      e.preventDefault();
+                      if (!kbQuestion.trim() || !kbAnswer.trim()) return;
+                      const keywordsArr = kbKeywords
+                        .split(/[،,]+/)
+                        .map((k) => k.trim())
+                        .filter(Boolean);
+                      const nextItem: AiKnowledgeItem = {
+                        id: kbEditingId || `kb-custom-${Date.now()}`,
+                        category: kbCategory,
+                        question: kbQuestion.trim(),
+                        answer: kbAnswer.trim(),
+                        keywords: keywordsArr.length > 0 ? keywordsArr : [kbQuestion.trim()],
+                        updatedAt: new Date().toISOString(),
+                        isCustom: true,
+                      };
+                      const exists = aiKnowledgeBase.some((i) => i.id === nextItem.id);
+                      const nextList = exists
+                        ? aiKnowledgeBase.map((i) => (i.id === nextItem.id ? nextItem : i))
+                        : [nextItem, ...aiKnowledgeBase];
+                      await onSaveAiKnowledgeBase(nextList);
+                      setKbEditingId(null);
+                      setKbQuestion('');
+                      setKbAnswer('');
+                      setKbKeywords('');
+                      setKbSyncMsg('تم حفظ السؤال ونشره في السحابة لجميع المستخدمين فوراً ✓');
+                    }}
+                    className="rounded-2xl border p-4 space-y-3"
+                    style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface-muted)' }}
+                  >
+                    <div className="flex items-center justify-between">
+                      <h3 className="text-sm font-extrabold">
+                        {kbEditingId
+                          ? 'تعديل سؤال وإجابة في السحابة'
+                          : 'تعليم الذكاء الاصطناعي سؤالاً وإجابة جديدة (ينتشر لجميع العملاء)'}
+                      </h3>
+                      {kbEditingId && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setKbEditingId(null);
+                            setKbQuestion('');
+                            setKbAnswer('');
+                            setKbKeywords('');
+                          }}
+                          className="text-xs font-bold underline"
+                        >
+                          إلغاء التعديل
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                      <select
+                        value={kbCategory}
+                        onChange={(e) => setKbCategory(e.target.value as AiKnowledgeCategory)}
+                        className="h-10 rounded-xl border px-3 text-xs font-bold"
+                        style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                      >
+                        <option value="greetings">ترحيب وعاطفي وهزار</option>
+                        <option value="tax">الضريبة ومنظومة تليفوني</option>
+                        <option value="models">الموديلات والمقارنات</option>
+                        <option value="used">مستعمل وكسر زيرو</option>
+                        <option value="recommendations">ترشيحات وميزانيات</option>
+                        <option value="maintenance">الصيانة المعتمدة</option>
+                        <option value="accessories">الإكسسوارات</option>
+                        <option value="orders">الطلبات والشحن والتقسيط</option>
+                      </select>
+                      <input
+                        required
+                        value={kbQuestion}
+                        onChange={(e) => setKbQuestion(e.target.value)}
+                        placeholder="السؤال المتوقع من العميل *"
+                        className="h-10 sm:col-span-2 rounded-xl border px-3 text-sm"
+                        style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                      />
+                    </div>
+                    <textarea
+                      required
+                      rows={2}
+                      value={kbAnswer}
+                      onChange={(e) => setKbAnswer(e.target.value)}
+                      placeholder="الإجابة البشرية الدافئة بإيموجي وقلوب *"
+                      className="w-full rounded-xl border p-3 text-sm"
+                      style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        value={kbKeywords}
+                        onChange={(e) => setKbKeywords(e.target.value)}
+                        placeholder="كلمات مفتاحية مفصولة بفاصلة (اختياري)"
+                        className="h-10 flex-1 min-w-[200px] rounded-xl border px-3 text-xs"
+                        style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                      />
+                      <button
+                        type="submit"
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#FFCC00] px-5 py-2 text-xs font-extrabold text-[#111317]"
+                      >
+                        <Plus className="h-4 w-4" />
+                        <span>{kbEditingId ? 'حفظ التعديل سحابياً' : 'إضافة ونشر في السحابة'}</span>
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Search & Filter Q&As */}
+                  <div className="space-y-2.5">
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <input
+                        value={kbSearch}
+                        onChange={(e) => setKbSearch(e.target.value)}
+                        placeholder={`ابحث داخل الـ ${aiKnowledgeBase.length} سؤال وإجابة...`}
+                        className="h-10 flex-1 rounded-xl border px-3 text-sm"
+                        style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface-muted)' }}
+                      />
+                      <select
+                        value={kbFilterCat}
+                        onChange={(e) => setKbFilterCat(e.target.value as 'all' | AiKnowledgeCategory)}
+                        className="h-10 rounded-xl border px-3 text-xs font-bold"
+                        style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface-muted)' }}
+                      >
+                        <option value="all">كل الفئات ({aiKnowledgeBase.length})</option>
+                        <option value="greetings">ترحيب وهزار وعاطفي</option>
+                        <option value="tax">الضريبة وتليفوني</option>
+                        <option value="models">الموديلات</option>
+                        <option value="used">مستعمل وكسر زيرو</option>
+                        <option value="recommendations">ترشيحات وميزانيات</option>
+                        <option value="maintenance">الصيانة</option>
+                        <option value="accessories">الإكسسوارات</option>
+                        <option value="orders">الطلبات والشحن</option>
+                      </select>
+                    </div>
+
+                    <div className="max-h-72 overflow-y-auto space-y-2">
+                      {aiKnowledgeBase
+                        .filter((item) => {
+                          if (kbFilterCat !== 'all' && item.category !== kbFilterCat) return false;
+                          if (!kbSearch.trim()) return true;
+                          const s = kbSearch.trim().toLowerCase();
+                          return (
+                            item.question.toLowerCase().includes(s) ||
+                            item.answer.toLowerCase().includes(s)
+                          );
+                        })
+                        .slice(0, 60)
+                        .map((item) => (
+                          <div
+                            key={item.id}
+                            className="rounded-xl border p-3 text-xs space-y-1"
+                            style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface-muted)' }}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <p className="font-extrabold">س: {item.question}</p>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setKbEditingId(item.id);
+                                    setKbCategory(item.category);
+                                    setKbQuestion(item.question);
+                                    setKbAnswer(item.answer);
+                                    setKbKeywords((item.keywords || []).join('، '));
+                                  }}
+                                  className="rounded-lg border px-2 py-1 font-bold hover:border-[#FFCC00]"
+                                  style={{ borderColor: 'var(--border-hairline)' }}
+                                >
+                                  تعديل
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    await onSaveAiKnowledgeBase(
+                                      aiKnowledgeBase.filter((x) => x.id !== item.id)
+                                    );
+                                  }}
+                                  className="rounded-lg bg-red-600 px-2 py-1 font-bold text-white"
+                                >
+                                  حذف
+                                </button>
+                              </div>
+                            </div>
+                            <p className="opacity-85 leading-relaxed">ج: {item.answer}</p>
+                          </div>
+                        ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 8: SECURITY (10-DIGIT PIN) */}
               {activeTab === 'security' && (
                 <form
                   onSubmit={async (e) => {
