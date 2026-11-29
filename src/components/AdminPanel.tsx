@@ -33,6 +33,13 @@ import type {
   TickerNewsItem,
   UserReport,
 } from '../types/store';
+import type {
+  AppModuleId,
+  GivyKnowledgeRecord,
+  IncidentReport,
+  KnowledgeReviewStatus,
+  ModuleHealthInfo,
+} from '../types/givy';
 import { formatEGP } from '../utils/storeLogic';
 import { OFFICIAL_LOGO_URL } from '../data/defaultCatalog';
 import { DEFAULT_AI_KNOWLEDGE_BASE } from '../data/aiKnowledgeBase';
@@ -62,9 +69,21 @@ interface AdminPanelProps {
   cloudSyncStatus: CloudSyncStatus;
   onSaveAiKnowledgeBase: (next: AiKnowledgeItem[]) => Promise<void> | void;
   onVerifyCloudSync: () => Promise<{ ok: boolean; message: string }>;
+  moduleHealth?: Record<AppModuleId, ModuleHealthInfo>;
+  onUpdateModuleHealth?: (next: Record<AppModuleId, ModuleHealthInfo>) => void;
+  incidents?: IncidentReport[];
 }
 
-type AdminTab = 'identity' | 'products' | 'news' | 'contacts' | 'orders' | 'reports' | 'ai-kb' | 'security';
+type AdminTab =
+  | 'identity'
+  | 'products'
+  | 'news'
+  | 'contacts'
+  | 'orders'
+  | 'reports'
+  | 'ai-kb'
+  | 'health'
+  | 'security';
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -100,6 +119,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   cloudSyncStatus,
   onSaveAiKnowledgeBase,
   onVerifyCloudSync,
+  moduleHealth,
+  onUpdateModuleHealth,
+  incidents = [],
 }) => {
   const [unlocked, setUnlocked] = useState(false);
   const [pinInput, setPinInput] = useState('');
@@ -116,6 +138,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [kbFilterCat, setKbFilterCat] = useState<'all' | AiKnowledgeCategory>('all');
   const [kbSyncLoading, setKbSyncLoading] = useState(false);
   const [kbSyncMsg, setKbSyncMsg] = useState('');
+
+  // Phase 3: 10,550+ Hybrid KB Stats, Review Workflow & Self-Recovery Monitor
+  const [hybridStats, setHybridStats] = useState<{
+    totalRecords: number;
+    totalBatches: number;
+    version: number;
+    buildDurationMs: number;
+    reviewCounts: Record<KnowledgeReviewStatus, number>;
+  } | null>(null);
+  const [reviewRecords, setReviewRecords] = useState<GivyKnowledgeRecord[]>([]);
+  const [reviewStatusFilter, setReviewStatusFilter] = useState<KnowledgeReviewStatus | ''>('');
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [recoveryNotice, setRecoveryNotice] = useState('');
 
   // Local draft settings
   const [draftSettings, setDraftSettings] = useState<StoreSettings>(settings);
@@ -152,6 +187,31 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   React.useEffect(() => {
     setDraftSettings(settings);
   }, [settings]);
+
+  const loadHybridStatsAndReviews = async (statusFilter: KnowledgeReviewStatus | '' = reviewStatusFilter) => {
+    try {
+      const [statsRes, revRes] = await Promise.all([
+        fetch('/api/kb/stats'),
+        fetch(`/api/kb/review?limit=12${statusFilter ? `&status=${statusFilter}` : ''}`),
+      ]);
+      if (statsRes.ok) {
+        const sd = await statsRes.json();
+        if (sd?.stats) setHybridStats(sd.stats);
+      }
+      if (revRes.ok) {
+        const rd = await revRes.json();
+        if (Array.isArray(rd?.records)) setReviewRecords(rd.records);
+      }
+    } catch {
+      // safe offline ignore
+    }
+  };
+
+  React.useEffect(() => {
+    if (unlocked && (activeTab === 'ai-kb' || activeTab === 'health')) {
+      void loadHybridStatsAndReviews();
+    }
+  }, [unlocked, activeTab]);
 
   if (!isOpen) return null;
 
@@ -366,7 +426,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   { k: 'contacts', ar: 'الأرقام والمواعيد', icon: <Phone className="h-4 w-4" /> },
                   { k: 'orders', ar: `الطلبات (${orders.length})`, icon: <ShoppingBag className="h-4 w-4" /> },
                   { k: 'reports', ar: `البلاغات (${userReports.filter((r) => r.status === 'open').length})`, icon: <AlertTriangle className="h-4 w-4" /> },
-                  { k: 'ai-kb', ar: `الذكاء والسحابة (${aiKnowledgeBase.length})`, icon: <Bot className="h-4 w-4" /> },
+                  { k: 'ai-kb', ar: `الذكاء والسحابة (${aiKnowledgeBase.length} + 10.5k)`, icon: <Bot className="h-4 w-4" /> },
+                  { k: 'health', ar: 'الصحة والاسترداد', icon: <RefreshCw className="h-4 w-4" /> },
                   { k: 'security', ar: 'الأمان (PIN)', icon: <Lock className="h-4 w-4" /> },
                 ] as const
               ).map((tab) => (
@@ -879,13 +940,40 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   </div>
 
                   {stockAlerts.length > 0 && (
-                    <div className="rounded-xl border p-3 text-xs" style={{ borderColor: 'var(--border-hairline)' }}>
-                      <p className="font-extrabold mb-1.5">حجوزات إشعارات التوفر ({stockAlerts.length}):</p>
-                      {stockAlerts.map((sa) => (
-                        <p key={sa.id} className="opacity-80">
-                          • {sa.modelTitle} {sa.phone ? `— ${sa.phone}` : ''}
-                        </p>
-                      ))}
+                    <div className="rounded-xl border p-3.5 text-xs space-y-2" style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface-muted)' }}>
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-extrabold">طلبات إشعارات التوفر ({stockAlerts.length})</p>
+                        <span className="text-[11px] opacity-70">
+                          بانتظار التوفر: {stockAlerts.filter((sa) => !sa.fulfilled).length} • تم الإشعار: {stockAlerts.filter((sa) => sa.fulfilled).length}
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {stockAlerts.map((sa) => (
+                          <div
+                            key={sa.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-2"
+                            style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                          >
+                            <div className="min-w-0">
+                              <p className="font-bold truncate">{sa.modelTitle}</p>
+                              <p className="text-[11px] opacity-75">
+                                {sa.source === 'givy_chat' ? 'من محادثة جيفي' : 'من شريط الأخبار'}
+                                {sa.phone ? ` • واتساب: ${sa.phone}` : ''}
+                                {sa.fulfilledProductName ? ` • توفر: ${sa.fulfilledProductName}` : ''}
+                              </p>
+                            </div>
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-extrabold ${
+                                sa.fulfilled
+                                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                                  : 'bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                              }`}
+                            >
+                              {sa.fulfilled ? 'تم التوفر والإشعار ✓' : 'بانتظار التوفر 🔔'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
                     </div>
                   )}
                 </div>
@@ -1196,6 +1284,105 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     </div>
                   </div>
 
+                  {/* Phase 3: 10,550+ Hybrid KB Stats, Atomic Index Rebuild & Knowledge Review Workflow */}
+                  <div
+                    className="rounded-2xl border p-4 space-y-3"
+                    style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface-muted)' }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <h3 className="text-sm font-extrabold">
+                          قاعدة المعرفة الشاملة الهجينة (53 دفعة · {hybridStats?.totalRecords ?? 10550} سجل معرفي)
+                        </h3>
+                        {hybridStats && (
+                          <p className="text-xs opacity-75 font-mono-num">
+                            الإصدار v{hybridStats.version} · وقت البناء {hybridStats.buildDurationMs}ms · معتمد: {hybridStats.reviewCounts.APPROVED} · قيد المراجعة: {hybridStats.reviewCounts.PENDING_REVIEW} · يحتاج تحقق: {hybridStats.reviewCounts.NEEDS_VERIFICATION}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setRecoveryBusy(true);
+                          const res = await fetch('/api/kb/rebuild-index', { method: 'POST' });
+                          if (res.ok) {
+                            const data = await res.json();
+                            setKbSyncMsg(`تم إعادة بناء الفهرس الهجين أوتوماتيكياً بدون توقف (v${data.rebuild?.version}, ${data.rebuild?.totalDocs} سجل في ${data.rebuild?.buildDurationMs}ms) ✓`);
+                            await loadHybridStatsAndReviews();
+                          }
+                          setRecoveryBusy(false);
+                        }}
+                        className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl bg-[#111317] px-3 py-1.5 text-xs font-extrabold text-[#FFCC00]"
+                      >
+                        <RefreshCw className={`h-3.5 w-3.5 ${recoveryBusy ? 'animate-spin' : ''}`} />
+                        <span>إعادة بناء الفهرس بأمان</span>
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                      <span className="font-bold">فلترة المراجعة:</span>
+                      {(['', 'APPROVED', 'PENDING_REVIEW', 'NEEDS_VERIFICATION', 'REJECTED'] as const).map((st) => (
+                        <button
+                          key={st || 'ALL'}
+                          type="button"
+                          onClick={() => {
+                            setReviewStatusFilter(st);
+                            void loadHybridStatsAndReviews(st);
+                          }}
+                          className={`rounded-lg px-2.5 py-1 font-bold border ${
+                            reviewStatusFilter === st ? 'bg-[#FFCC00] text-[#111317] border-[#FFCC00]' : ''
+                          }`}
+                          style={reviewStatusFilter !== st ? { borderColor: 'var(--border-hairline)' } : undefined}
+                        >
+                          {st || 'الكل'}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="max-h-56 overflow-y-auto space-y-2">
+                      {reviewRecords.map((rec) => (
+                        <div
+                          key={rec.id}
+                          className="rounded-xl border p-2.5 text-xs flex flex-wrap items-center justify-between gap-2"
+                          style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="font-extrabold truncate">
+                              [{rec.id}] {rec.title}
+                            </p>
+                            <p className="opacity-70 text-[11px]">
+                              {rec.category} · الحالة: {rec.reviewStatus}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            {(['APPROVED', 'NEEDS_VERIFICATION', 'REJECTED'] as const).map((nextSt) => (
+                              <button
+                                key={nextSt}
+                                type="button"
+                                onClick={async () => {
+                                  const r = await fetch('/api/kb/review', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ recordId: rec.id, status: nextSt }),
+                                  });
+                                  if (r.ok) {
+                                    await loadHybridStatsAndReviews();
+                                  }
+                                }}
+                                className={`rounded-lg px-2 py-1 text-[10px] font-bold border ${
+                                  rec.reviewStatus === nextSt ? 'bg-[#FFCC00] text-[#111317]' : ''
+                                }`}
+                                style={{ borderColor: 'var(--border-hairline)' }}
+                              >
+                                {nextSt}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
                   {/* Add / Edit Q&A Form */}
                   <form
                     onSubmit={async (e) => {
@@ -1381,6 +1568,108 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           </div>
                         ))}
                     </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 7B: APP HEALTH & SELF-RECOVERY MONITOR */}
+              {activeTab === 'health' && (
+                <div className="space-y-4">
+                  <div
+                    className="rounded-2xl border p-4 flex flex-wrap items-center justify-between gap-3"
+                    style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface-muted)' }}
+                  >
+                    <div>
+                      <h3 className="text-sm font-extrabold">نظام المراقبة الصحية والاسترداد الذاتي (12 وحدة)</h3>
+                      <p className="text-xs opacity-75">
+                        يراقب الوحدات ويعالج الأعطال المؤقتة بأمان دون المساس بسلة المشتريات أو بيانات المستخدمين.
+                      </p>
+                      {recoveryNotice && (
+                        <p className="mt-1 text-xs font-extrabold text-emerald-600 dark:text-emerald-400">
+                          {recoveryNotice}
+                        </p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={recoveryBusy}
+                      onClick={async () => {
+                        setRecoveryBusy(true);
+                        setRecoveryNotice('');
+                        try {
+                          const r = await fetch('/api/recover', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ moduleId: 'kb_retrieval' }),
+                          });
+                          if (r.ok) {
+                            const data = await r.json();
+                            if (Array.isArray(data.modules) && onUpdateModuleHealth) {
+                              const nextMap = { ...(moduleHealth || {}) } as Record<AppModuleId, ModuleHealthInfo>;
+                              for (const m of data.modules as ModuleHealthInfo[]) {
+                                nextMap[m.id] = m;
+                              }
+                              onUpdateModuleHealth(nextMap);
+                            }
+                            setRecoveryNotice(`تم فحص وإعادة تنشيط الوحدات وإعادة بناء الفهرس (${data.rebuild?.totalDocs ?? 10550} سجل) بنجاح ✓`);
+                          }
+                        } finally {
+                          setRecoveryBusy(false);
+                        }
+                      }}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-[#FFCC00] px-4 py-2 text-xs font-extrabold text-[#111317]"
+                    >
+                      <RefreshCw className={`h-4 w-4 ${recoveryBusy ? 'animate-spin' : ''}`} />
+                      <span>تشغيل فحص واسترداد آمن الآن</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {Object.values(moduleHealth || {}).map((m) => (
+                      <div
+                        key={m.id}
+                        className="rounded-xl border p-3 text-xs space-y-1"
+                        style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface-muted)' }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-extrabold">{m.nameAr}</span>
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-extrabold ${
+                              m.status === 'HEALTHY'
+                                ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                : m.status === 'RECOVERING' || m.status === 'DEGRADED'
+                                  ? 'bg-amber-500/15 text-amber-600'
+                                  : 'bg-red-500/15 text-red-600'
+                            }`}
+                          >
+                            {m.status}
+                          </span>
+                        </div>
+                        <p className="opacity-70 text-[11px] font-mono-num">
+                          Circuit: {m.circuitBreaker} · Fails: {m.consecutiveFailures}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-extrabold">سجل الحوادث المنقح (Sanitized Incidents · {incidents.length})</h4>
+                    {incidents.length === 0 ? (
+                      <p className="text-xs opacity-70">لا توجد حوادث تقنية مسجلة في هذه الجلسة ✅</p>
+                    ) : (
+                      incidents.slice(0, 10).map((inc) => (
+                        <div
+                          key={inc.id}
+                          className="rounded-xl border p-3 text-xs space-y-1"
+                          style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface-muted)' }}
+                        >
+                          <p className="font-extrabold">
+                            [{inc.moduleId}] {inc.errorCode} · {inc.recoveryOutcome}
+                          </p>
+                          <p className="opacity-80">{inc.sanitizedSummary}</p>
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
               )}

@@ -138,8 +138,16 @@ export interface StockAlertSubscription {
   id: string;
   newsId: string;
   modelTitle: string;
+  normalizedKey?: string;
+  requesterSessionId?: string;
+  source?: 'ticker' | 'givy_chat';
   phone?: string;
   createdAt: string;
+  fulfilled?: boolean;
+  fulfilledProductId?: string;
+  fulfilledProductName?: string;
+  fulfilledProductPrice?: number;
+  fulfilledAt?: string;
 }
 
 export interface UserNotification {
@@ -152,6 +160,8 @@ export interface UserNotification {
   orderId?: string;
 }
 
+import type { GivyChatMetadata } from './givy';
+
 export interface ChatMessage {
   id: string;
   sender: 'user' | 'ai';
@@ -159,6 +169,7 @@ export interface ChatMessage {
   timestamp: string;
   suggestedProducts?: Product[];
   isOrderNotification?: boolean;
+  metadata?: GivyChatMetadata;
 }
 
 export type AiKnowledgeCategory =

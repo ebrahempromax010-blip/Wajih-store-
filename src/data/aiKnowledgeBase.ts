@@ -4,10 +4,12 @@ import { AI_KNOWLEDGE_EMOTIONAL } from './aiKnowledgeEmotional';
 import { AI_KNOWLEDGE_EGYPTIAN_LIFE_1 } from './aiKnowledgeEgyptianLife1';
 import { AI_KNOWLEDGE_EGYPTIAN_LIFE_2 } from './aiKnowledgeEgyptianLife2';
 import { AI_KNOWLEDGE_EGYPTIAN_LIFE_3 } from './aiKnowledgeEgyptianLife3';
+import { AI_KNOWLEDGE_EGYPTIAN_LIFE_4 } from './aiKnowledgeEgyptianLife4';
 import { AI_KNOWLEDGE_PART_1 } from './aiKnowledgePart1';
 import { AI_KNOWLEDGE_PART_2 } from './aiKnowledgePart2';
+import { AI_KNOWLEDGE_ADVANCED } from './aiKnowledgeAdvanced';
 
-export const AI_KNOWLEDGE_VERSION = 3;
+export const AI_KNOWLEDGE_VERSION = 5;
 
 function normalizeKey(text: string): string {
   return text
@@ -23,13 +25,15 @@ function normalizeKey(text: string): string {
 
 function buildDeduplicatedKnowledgeBase(): AiKnowledgeItem[] {
   // Order matters: Humor (incl. custom exact prompts) & Emotional & Egyptian Everyday Life come first,
-  // followed by all core mobile/tax/maintenance/orders Q&As.
+  // followed by advanced app/multilang/update Q&As and core mobile/tax/maintenance/orders Q&As.
   const combined = [
     ...AI_KNOWLEDGE_HUMOR,
     ...AI_KNOWLEDGE_EMOTIONAL,
+    ...AI_KNOWLEDGE_ADVANCED,
     ...AI_KNOWLEDGE_EGYPTIAN_LIFE_1,
     ...AI_KNOWLEDGE_EGYPTIAN_LIFE_2,
     ...AI_KNOWLEDGE_EGYPTIAN_LIFE_3,
+    ...AI_KNOWLEDGE_EGYPTIAN_LIFE_4,
     ...AI_KNOWLEDGE_PART_1,
     ...AI_KNOWLEDGE_PART_2,
   ];

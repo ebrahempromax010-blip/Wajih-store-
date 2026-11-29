@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "generatedAt": "2026-11-29T10:00:00.000Z",
+  "totalRecords": 10550,
+  "totalBatches": 53,
+  "batchSize": 200,
+  "categoryCounts": {
+    "Phone recommendations": 1200,
+    "Usage & budgets": 900,
+    "Cameras": 850,
+    "Batteries": 650,
+    "Performance & gaming": 900,
+    "Displays": 450,
+    "Comparisons": 1200,
+    "Manufacturers/models/abbreviations": 900,
+    "Storage & RAM": 400,
+    "Water resistance & durability": 350,
+    "OS & updates": 450,
+    "Connectivity & networks": 300,
+    "Accessories": 400,
+    "Warranty & maintenance": 350,
+    "Tech & science": 400,
+    "Health education": 200,
+    "Education/languages/culture": 250,
+    "Programming/business/general": 400
+  },
+  "validationPassed": true,
+  "duplicatesFound": 0,
+  "missingFieldsFound": 0
+}

@@ -1,6 +1,31 @@
-import type { AiKnowledgeItem, Product, StoreSettings } from '../types/store';
+import type {
+  AiKnowledgeItem,
+  CartItem,
+  Order,
+  Product,
+  StockAlertSubscription,
+  StoreSettings,
+  TickerNewsItem,
+} from '../types/store';
+import type {
+  AppModuleId,
+  GivyIntent,
+  PriceReference,
+  SentimentAnalysisResult,
+} from '../types/givy';
 import { DEFAULT_AI_KNOWLEDGE_BASE } from '../data/aiKnowledgeBase';
+import { findBrandReleaseOrUpdateInfo } from '../data/brandUpdatesTracker';
 import { formatEGP } from './storeLogic';
+import { analyzeCustomerSentiment } from './sentimentAnalyzer';
+import {
+  buildInternalVsExternalPriceReply,
+  buildPhoneComparisonReply,
+  detectAmbiguousPhoneQuery,
+  resolvePhoneEntities,
+} from './phoneIntelligence';
+import { detectAppProblemModule } from './selfRecovery';
+import { detectNeedsDiscoveryPrompt } from './needsDiscovery';
+import { searchEgyptian100kCorpus } from '../data/egyptian100kCorpus';
 
 export interface AssistantReply {
   text: string;
@@ -11,6 +36,15 @@ export interface AssistantReply {
   matchedQuestionId?: string;
   partialReplies?: string[];
   unmatchedQuestions?: string[];
+  intent?: GivyIntent;
+  sentiment?: SentimentAnalysisResult;
+  priceReferences?: PriceReference[];
+  detectedProblemModule?: AppModuleId | null;
+  requiresLiveGeminiOrGrounding?: boolean;
+  unavailableRequestedModel?: string;
+  suppressStoreProducts?: boolean;
+  interactiveOptions?: string[];
+  needsDiscoveryDomain?: string;
 }
 
 const ADMIN_SECRET_KEYWORDS = [
@@ -104,7 +138,7 @@ const ARABIC_STOP_WORDS = new Set([
 ]);
 
 export function normalizeArabicText(text: string): string {
-  return text
+  return String(text ?? '')
     .toLowerCase()
     .replace(/[\u064B-\u065F\u0670]/g, '')
     .replace(/[أإآ]/g, 'ا')
@@ -112,6 +146,7 @@ export function normalizeArabicText(text: string): string {
     .replace(/ة/g, 'ه')
     .replace(/ؤ/g, 'و')
     .replace(/ئ/g, 'ي')
+    .replace(/منتاج/g, 'مونتاج')
     .replace(/ايفون/g, 'iphone')
     .replace(/سامسونج/g, 'samsung')
     .replace(/شاومي|شاومى/g, 'xiaomi')
@@ -120,6 +155,9 @@ export function normalizeArabicText(text: string): string {
     .replace(/اوبو/g, 'oppo')
     .replace(/فيفو/g, 'vivo')
     .replace(/انفينيكس|انفنكس/g, 'infinix')
+    .replace(/ريلمي/g, 'realme')
+    .replace(/هونر/g, 'honor')
+    .replace(/بيكسل/g, 'pixel')
     .replace(/الترا/g, 'ultra')
     .replace(/برو ماكس/g, 'pro max')
     .replace(/برو/g, 'pro')
@@ -141,6 +179,164 @@ export function isTechnicalBugReport(query: string): boolean {
   return BUG_REPORT_PATTERNS.some((p) => q.includes(p) || norm.includes(normalizeArabicText(p)));
 }
 
+/**
+ * Determines whether the user explicitly asked to view/buy/price/recommend/compare store products.
+ * Ensures Givy NEVER shows unsolicited store product cards on general, emotional, update, or release-date questions.
+ */
+export function isProductDisplayRequested(rawQuery: string): boolean {
+  const q = String(rawQuery || '').toLowerCase();
+  const norm = normalizeArabicText(rawQuery);
+
+  // Release-date or software update inquiries should NOT auto-dump product cards unless user also asks to buy/price current stock
+  const isPureReleaseOrUpdate =
+    isBrandReleaseOrUpdateQuery(rawQuery) &&
+    !/(?:اشتري|اطلب|عندكم حاليا|متوفر حاليا|وريني المتاح|المنتجات المتاحة|buy now)/i.test(norm);
+  if (isPureReleaseOrUpdate) {
+    return false;
+  }
+
+  // General non-commercial or conceptual questions
+  if (
+    /^(?:يعني ايه|ما هو|ما هي|ايه الفرق التقني|اشرحلي|how does|what is|explain)\b/i.test(norm) &&
+    !/(?:سعر|بكام|اشتري|متوفر|عندكم|قارن|price|buy)/i.test(norm)
+  ) {
+    return false;
+  }
+
+  const explicitIntentPattern =
+    /(?:سعر|اسعار|بكام|كم سعر|متوفر|موجود عندكم|عندكم|اشتري|اطلب|اشوف منتجات|عرض المنتجات|وريني|رشحلي|تنصحني بايه|اقترحلي|افضل موبايل|احسن موبايل|ميزاني|في حدود|تحت\s+\d|قسط|كاش|كسر زيرو|مستعمل|ببجي|جيمنج|اكسسوار|شاحن|باور بانك|جراب|سماعه|صيانه|باغه|ضريبه|مقارنه|قارن|الفرق بين|الاحسن|\bvs\b|price|buy|order|available|in stock|recommend|suggest|compare|budget|bkam|se3r|3ayez|me7tag)/i;
+
+  if (explicitIntentPattern.test(norm) || explicitIntentPattern.test(q)) {
+    return true;
+  }
+
+  // Also allow if user directly mentions a specific store phone model by name (e.g. "Samsung Galaxy S25 Ultra")
+  if (resolvePhoneEntities(rawQuery).length > 0 && norm.split(' ').length <= 8) {
+    return true;
+  }
+
+  return false;
+}
+
+export function isBrandReleaseOrUpdateQuery(rawQuery: string): boolean {
+  const q = String(rawQuery || '').toLowerCase();
+  const norm = normalizeArabicText(rawQuery);
+  return /(?:هينزل امتي|هينزل امتى|ينزل امتي|ينزل امتى|موعد نزول|ميعاد نزول|تاريخ نزول|تاريخ اصدار|هيتطرح امتي|هيصدر امتي|امتي هينزل|امتى هينزل|مؤتمر|تحديث|تحديثات|نزل ولا لسه|وصل مصر ولا لسه|release date|launch date|when will|when does|coming out|announcement|one ui|hyperos|coloros|originos|funtouch|ios 19|ios 26|android 16|android 17|تحديث النظام)/i.test(
+    `${q} ${norm}`
+  );
+}
+
+/**
+ * Recognizes ambiguous, multi-meaning, or underspecified questions and replies with a smart clarifying counter-question.
+ */
+export function detectMultiMeaningOrClarifyingQuery(rawQuery: string): string | null {
+  const norm = normalizeArabicText(rawQuery);
+  if (!norm) return null;
+
+  // Delegate known phone-tier ambiguities first
+  const phoneAmbiguity = detectAmbiguousPhoneQuery(rawQuery);
+  if (phoneAmbiguity) return phoneAmbiguity;
+
+  const words = norm.split(' ').filter(Boolean);
+
+  if (words.length <= 2 && /^(?:ابل|apple)$/.test(norm)) {
+    return 'تقصد إيه بـ "أبل" يا غالي؟ 🍏\n1️⃣ أسعار وموديلات **آيفون** المتوفرة في وجيه ستور\n2️⃣ موعد نزول آيفون الجديد أو تحديث **iOS**\n3️⃣ شواحن وإكسسوارات أبل الأصلية\n4️⃣ سؤال عام عن شركة Apple؟\nحددلي قصدك وأجاوبك فوراً!';
+  }
+
+  if (words.length <= 3 && /^(?:عايز|سعر|موبايل)?\s*(?:نوت|note)$/.test(norm)) {
+    return 'كلمة **"نوت (Note)"** ليها أكتر من معنى وموديل عندي 🔍:\n• تقصد **Xiaomi Redmi Note 14 / 15**؟\n• ولا **Infinix Note 50 / 40**؟\n• ولا **Samsung Galaxy Note / Ultra**؟\n• ولا تطبيق الملاحظات في الموبايل؟';
+  }
+
+  if (words.length <= 3 && /^(?:عايز|ايه|اخبار)?\s*(?:التحديث|تحديث|update)$/.test(norm)) {
+    return 'تحب تسأل عن **تحديث نظام التشغيل** لموبايل معين (مثل One UI / iOS / HyperOS)، ولا **أخبار وتواريخ نزول الموبايلات الجديدة** من الشركات العالمية؟ 🚀📱';
+  }
+
+  if (words.length <= 3 && /^(?:سعر|تغيير|مواصفات)?\s*(?:شاشه|الشاشه|screen)$/.test(norm)) {
+    return 'تقصد تعرف **سعر تغيير شاشة أو باغة ليزر** في قسم الصيانة بوجيه ستور 🛠️، ولا بتسأل عن **أنواع ومواصفات الشاشات** (AMOLED vs LTPO) في الموبايلات؟';
+  }
+
+  if (words.length <= 3 && /^(?:الضريبه|ضريبه|جمرك|الجمارك|تليفوني)$/.test(norm)) {
+    return 'بتسأل بشكل عام عن **نظام ضريبة الموبايلات في مصر (منظومة تليفوني)** 📜، ولا عندك **موديل معين** تحب أفحصلك هل عليه ضريبة في المتجر ولا خالص الضريبة؟';
+  }
+
+  if (
+    /^(?:اجيب موبايل ايه|تنصحني بايه|ترشحلي ايه|عايز موبايل كويس|موبايل حلو|افضل موبايل|احسن موبايل|what phone should i buy|best phone)$/i.test(
+      norm
+    )
+  ) {
+    return 'عشان أرشحلك الموبايل الصح من غير ما تحتار 🎯💛 جاوبني على سؤالين بساط:\n1️⃣ ميزانيتك تقريباً في حدود كام؟\n2️⃣ أولويتك إيه بالظبط (كاميرا وتصوير 📸 · ألعاب وببجي 🎮 · بطارية طويلة 🔋 · ولا كسر زيرو بسعر لقطة)؟';
+  }
+
+  if (
+    /^(?:سعره كام|بكام ده|بكام|سعره|how much)$/i.test(norm) &&
+    resolvePhoneEntities(rawQuery).length === 0
+  ) {
+    return 'تقصد سعر أي موبايل أو إكسسوار بالظبط يا فندم؟ اكتبلي اسمه (زي S25 Ultra أو iPhone 16 Pro Max أو A56) وهجبلك السعر فوراً ⚡📱';
+  }
+
+  return null;
+}
+
+const KNOWN_EXTERNAL_UNRELEASED_MODEL_RE =
+  /\b(iphone\s*(?:18|19|se\s*4|17e|18e)(?:\s*(?:pro\s*max|pro|plus|air))?|samsung\s*(?:galaxy\s*)?(?:s26|s27|z\s*fold\s*[89]|z\s*flip\s*[89]|a57|a37)(?:\s*(?:ultra|plus|edge|fe))?|galaxy\s*(?:s26|s27)(?:\s*(?:ultra|plus|edge))?|xiaomi\s*(?:16|17)(?:\s*(?:ultra|pro))?|redmi\s*note\s*1[56](?:\s*(?:pro\s*plus|pro))?|vivo\s*x[34]00(?:\s*(?:pro|ultra))?|oppo\s*(?:find\s*x[9]|find\s*x10|reno\s*1[56])(?:\s*pro)?|pixel\s*(?:10|11)(?:\s*(?:pro\s*xl|pro))?|nothing\s*phone\s*[34]|oneplus\s*(?:14|15)(?:\s*pro)?|huawei\s*(?:pura|mate)\s*(?:80|90)(?:\s*pro)?|honor\s*magic\s*[89](?:\s*pro)?|realme\s*gt\s*[89](?:\s*pro)?|infinix\s*note\s*50(?:\s*pro\s*plus)?)\b/i;
+
+/**
+ * Extracts a specific phone model requested by the user that is NOT currently available in live in-stock store products.
+ */
+export function extractUnavailableExternalModel(
+  rawQuery: string,
+  products: Product[],
+  deletedProductsHistory: Product[]
+): { modelName: string; reason: 'deleted' | 'out_of_stock_flag' | 'unlisted_external'; matchedDeleted?: Product } | null {
+  const normInput = normalizeArabicText(rawQuery);
+  const activeProducts = products.filter((p) => p.inStock !== false);
+
+  // 1. Deleted products history exact match
+  const exactDeleted = deletedProductsHistory.find((p) => {
+    const pNorm = normalizeArabicText(p.name);
+    return pNorm.length >= 4 && normInput.includes(pNorm);
+  });
+  if (exactDeleted) {
+    return { modelName: exactDeleted.name, reason: 'deleted', matchedDeleted: exactDeleted };
+  }
+
+  // 2. Product exists in array with inStock === false
+  const outOfStockProd = products.find((p) => {
+    if (p.inStock !== false) return false;
+    const pNorm = normalizeArabicText(p.name);
+    return pNorm.length >= 4 && normInput.includes(pNorm);
+  });
+  if (outOfStockProd) {
+    return { modelName: outOfStockProd.name, reason: 'out_of_stock_flag' };
+  }
+
+  // 3. Recognized phone entity in PHONE_KNOWLEDGE_DB not in active store stock
+  const entities = resolvePhoneEntities(rawQuery);
+  if (entities.length === 1) {
+    const entity = entities[0];
+    const priceInfo = buildInternalVsExternalPriceReply(rawQuery, activeProducts);
+    if (priceInfo && priceInfo.priceReferences[0]?.sourceKind === 'external_reference') {
+      return { modelName: entity.modelName, reason: 'unlisted_external' };
+    }
+  }
+
+  // 4. Unlisted / upcoming / global phone regex (e.g. iPhone 18 Pro Max, Pixel 11 Pro, Nothing Phone 3)
+  const normPhone = normalizeArabicText(rawQuery).replace(/\s+/g, ' ');
+  const extMatch = normPhone.match(KNOWN_EXTERNAL_UNRELEASED_MODEL_RE);
+  if (extMatch && extMatch[1]) {
+    const candidate = extMatch[1]
+      .replace(/\b\w/g, (ch) => ch.toUpperCase())
+      .replace(/\bIphone\b/, 'iPhone')
+      .replace(/\bOneplus\b/, 'OnePlus');
+    const foundInStore = findMatchingProducts(candidate, activeProducts);
+    if (foundInStore.length === 0) {
+      return { modelName: candidate, reason: 'unlisted_external' };
+    }
+  }
+
+  return null;
+}
+
 export function findMatchingProducts(query: string, products: Product[]): Product[] {
   const normQuery = normalizeArabicText(query);
   const stopWords = new Set([
@@ -160,6 +356,7 @@ export function findMatchingProducts(query: string, products: Product[]): Produc
   if (tokens.length === 0) return [];
 
   const scored = products
+    .filter((p) => p.inStock !== false)
     .map((p) => {
       const target = normalizeArabicText(`${p.name} ${p.brand} ${p.specs}`);
       let score = 0;
@@ -347,7 +544,6 @@ export function mergeAiKnowledgeWithDefaults(
     return defaultItems;
   }
   const map = new Map<string, AiKnowledgeItem>();
-  // Load defaults first, then overlay cloud items so admin edits & custom Q&As win
   for (const item of defaultItems) {
     map.set(item.id, item);
   }
@@ -383,7 +579,6 @@ export function splitCompoundQuestions(
 
   const normTrimmed = normalizeArabicText(trimmed);
   const fullKb = findBestKnowledgeMatches(trimmed, knowledgeBase);
-  // Keep intact only if the ENTIRE message is practically an exact KB question (no compound tail attached)
   if (
     fullKb.length > 0 &&
     fullKb[0].score >= 900 &&
@@ -392,13 +587,11 @@ export function splitCompoundQuestions(
     return [trimmed];
   }
 
-  // Step 1: split on explicit question marks / newlines / semicolons
   const roughParts = trimmed
     .split(/[؟?\n؛;]+/)
     .map((s) => s.trim())
     .filter(Boolean);
 
-  // Step 2: split on compound Arabic connectors within each piece
   const expanded: string[] = [];
   for (const part of roughParts) {
     const subParts = part
@@ -407,7 +600,6 @@ export function splitCompoundQuestions(
       .filter(Boolean);
 
     for (const sp of subParts) {
-      // Avoid splitting explicit product comparisons like "الفرق بين آيفون وسامسونج"
       const normSp = normalizeArabicText(sp);
       const isComparison = /فرق|مقارن|بين\s+\S+/i.test(normSp);
       const spKb = findBestKnowledgeMatches(sp, knowledgeBase);
@@ -442,98 +634,161 @@ export function splitCompoundQuestions(
 }
 
 export function detectCustomerEmotion(rawInput: string): string | null {
-  const norm = normalizeArabicText(rawInput);
-  if (!norm) return null;
+  const analysis = analyzeCustomerSentiment(rawInput);
+  return analysis.empathyResponse;
+}
 
-  // 1. User asking/teasing if Jeevy is upset or angry at work
-  if (
-    /(?:انت|هو انت|مالك).*(?:زعلان|متضايق|مخنوق|قرفان|مقهور|عصبي)/.test(norm) ||
-    /زعلان (?:في شغلك|فشغلك|من شغلك|ليه)/.test(norm)
-  ) {
-    return 'لا ي غالى هزعل من مين غير من ام الشبكه الى 24 ساعه زي الوفت دي🤣🤣🤣';
-  }
-
-  // 2. User soothing/reconciling with Jeevy ("خلاص ما تتضايقش", "ما تزعلش", "اضبط نفسك")
-  if (/(?:ما تتضايقش|متتضايقش|اتضايق|اضبط نفسك|خلاص متتضايقش)/.test(norm)) {
-    return 'أيوه كده، أضبط نفسك، أنا مش فايق، قول يا صاحبي أنت عايز إيه 😂💛';
-  }
-  if (/(?:ما تزعلش|متزعلش|ماتزعلش|حقك عليا|اسف يا جيفي|مش زعلان)/.test(norm)) {
-    return 'يا عم خلاص بقى مش زعلان يا عم، ما توجعش دماغي بقى يلا، يلا يا حبيبي رد عليا 😂❤️';
-  }
-
-  // 3. Customer expressing sadness, stress, frustration, anxiety, loneliness
-  if (
-    /(?:^|\s)(?:انا )?(?:زعلان|مخنوق|حزين|مكتئب|مقهور|محبط|متضايق|تعبان نفسيا|زهقان|قلقان|مضغوط|هعيط|محدش بيسال|وحيد|قرفان)(?:\s|$)/.test(
-      norm
-    )
-  ) {
-    return 'سلامة قلبك يا غالي من أي ضيقة أو زعل ❤️🫂 مفيش حاجة في الدنيا تستاهل زعلك، خد نفس عميق وروق بالك، وإحنا هنا بنسمعك وندردش معاك في أي وقت لحد ما تضحك من قلبك 😂🌈💛';
-  }
-
-  // 4. Customer expressing anger or impatience
-  if (/(?:عصبي|متعصب|اتنرفزت|نفذ صبري|انجز بسرعة|مستعجل اوي)/.test(norm)) {
-    return 'هدي أعصابك يا بطل وعيني ليك فوراً ⚡❤️ قولي طلبك في سطر واحد وأنا أخلصهولك في ثانية من غير أي تأخير!';
-  }
-
-  // 5. Customer expressing joy, warmth, or affection toward Jeevy/store
-  if (/(?:بحبك|فرحان اوي|مبسوط جدا|دمك خفيف|انت عسل|انت جامد|احلى مساعد|يا روحي|يا قلبي)/.test(norm)) {
-    return 'يا عم قلبي الصغير لا يتحمل الكلام الحلو ده والله 😂❤️🥳 ربنا يسعد قلبك دايماً ويديم الابتسامة عليك يا غالي! 💛✨';
-  }
-
-  return null;
+export interface ProcessMessageContext {
+  products: Product[];
+  deletedProductsHistory: Product[];
+  settings: StoreSettings;
+  knowledgeBase?: AiKnowledgeItem[];
+  cartItems?: CartItem[];
+  orders?: Order[];
+  tickerNews?: TickerNewsItem[];
+  stockAlerts?: StockAlertSubscription[];
 }
 
 function processSingleQuestion(
   rawInput: string,
-  context: {
-    products: Product[];
-    deletedProductsHistory: Product[];
-    settings: StoreSettings;
-    knowledgeBase: AiKnowledgeItem[];
-  }
+  context: Omit<ProcessMessageContext, 'knowledgeBase'> & { knowledgeBase: AiKnowledgeItem[] }
 ): AssistantReply {
   const input = rawInput.trim();
   const q = input.toLowerCase();
   const normInput = normalizeArabicText(input);
-  const { products, deletedProductsHistory, settings, knowledgeBase: kb } = context;
+  const {
+    products,
+    deletedProductsHistory,
+    settings,
+    knowledgeBase: kb,
+    cartItems = [],
+    orders = [],
+    tickerNews = [],
+    stockAlerts = [],
+  } = context;
+  const sentiment = analyzeCustomerSentiment(input);
+  const userRequestedProducts = isProductDisplayRequested(input);
 
   // 1. Security Isolation: Never expose Admin PIN or server/admin secrets
   if (isAdminSecretRequest(q)) {
     return {
       text: 'عذراً يا فندم، بيانات لوحة الإدارة والرمز السري محمية ومخصصة لإدارة المتجر فقط ولا يمكنني الاطلاع عليها أو عرضها 🔒🛡️. أقدر أساعدك في اختيار موبايل أو معرفة الأسعار والضريبة فوراً!',
       matchedByKnowledgeBase: true,
+      intent: 'admin_secret_blocked',
+      suppressStoreProducts: true,
+      sentiment,
     };
   }
 
-  // 2. Auto Bug Report Detection -> triggers Firestore userReports save
-  if (isTechnicalBugReport(q)) {
+  // 2. App Problem & Self-Recovery Detection
+  const problemModule = detectAppProblemModule(input);
+  if (problemModule || isTechnicalBugReport(q)) {
     return {
-      text: 'حقك علينا يا فندم! ❤️🛠️ تم تسجيل بلاغك الفني فوراً وإرساله لإدارة وجيه ستور عشان يتحل في أسرع وقت، وشكراً لمساعدتك لينا في تطوير التطبيق. ولو محتاج تطلب حالاً تقدر تضغط على زر الواتساب الأخضر العائم تحت 💬',
+      text: 'حقك علينا يا فندم! ❤️🛠️ تم رصد المشكلة وتشغيل فحص واسترداد التطبيق التلقائي مع تسجيل البلاغ الفني لإدارة المتجر لحله فوراً دون التأثير على سلتك أو محادثتك.',
       shouldSaveReport: true,
       reportMessage: input,
       matchedByKnowledgeBase: true,
+      intent: 'app_problem_recovery',
+      detectedProblemModule: problemModule || 'product_catalog',
+      suppressStoreProducts: true,
+      sentiment,
     };
   }
 
-  // 3. Check exact deleted model match early so we never claim an out-of-stock model is available
-  const exactDeleted = deletedProductsHistory.find((p) => {
-    const pNorm = normalizeArabicText(p.name);
-    return pNorm.length >= 4 && normInput.includes(pNorm);
-  });
-  if (exactDeleted) {
-    const alt = products.filter((p) => p.brand === exactDeleted.brand).slice(0, 2);
+  // 3. App-linked Live Cart & Order Tracking Inquiries (scoped strictly to current user's cart or explicit tracking code!)
+  const trackingMatch = input.match(/\b(WG-[A-Z0-9-]{4,16})\b/i);
+  if (trackingMatch) {
+    const code = trackingMatch[1].toUpperCase();
+    const matchedOrder = orders.find((o) => o.trackingCode.toUpperCase() === code);
+    if (matchedOrder) {
+      const statusLabel =
+        matchedOrder.status === 'delivered'
+          ? 'تم التسليم بنجاح 🎉'
+          : matchedOrder.status === 'shipped'
+            ? 'تم الشحن وفي الطريق إليك 🚚✨'
+            : matchedOrder.status === 'cancelled'
+              ? 'ملغي ❌'
+              : 'قيد التجهيز والتأكيد 📦';
+      return {
+        text: `📦 **حالة الطلب ${matchedOrder.trackingCode}:**\n• الحالة الحالية: **${statusLabel}**\n• المحافظة: ${matchedOrder.governorate}\n• الإجمالي: **${formatEGP(matchedOrder.total, 'ar')}**\nلو احتجت أي تعديل كلمنا على واتساب الطلبات فوراً ❤️`,
+        matchedByKnowledgeBase: true,
+        intent: 'order_tracking',
+        suppressStoreProducts: true,
+        sentiment,
+      };
+    }
     return {
-      text: `للأسف موديل **${exactDeleted.name}** خلصان حالياً ومش متوفر في المخزون دلوقتي 😔🙏.${
-        alt.length > 0
-          ? `\nبس تقدر تشوف البدائل المتاحة من نفس الفئة:\n\n${alt.map(formatProductBrief).join('\n\n')}`
-          : ''
-      }`,
-      suggestedProducts: alt,
+      text: `بحثت عن كود التتبع **${code}** في الطلبات المتزامنة حالياً وملاقيتوش 🔍. اتأكد من كتابة الكود مظبوط أو ابعتلنا رسالة على واتساب الطلبات (${settings.ordersWhatsApp}) وهنراجعهولك فوراً!`,
       matchedByKnowledgeBase: true,
+      intent: 'order_tracking',
+      suppressStoreProducts: true,
+      sentiment,
     };
   }
 
-  // 4. Product-specific Tax & Customs Queries (reads live Firestore product fields!)
+  if (/(?:سلة المشتريات|سله المشتريات|السلة فيها|السله فيها|سلتى|سلتي|my cart|in my cart)/i.test(normInput)) {
+    if (cartItems.length === 0) {
+      return {
+        text: 'سلة المشتريات عندك فاضية حالياً 🛒. لما تعجبك أي حاجة قولي اسمها أو ميزانيتك وأنا أجهزهالك فوراً!',
+        matchedByKnowledgeBase: true,
+        intent: 'cart_inquiry',
+        suppressStoreProducts: true,
+        sentiment,
+      };
+    }
+    const cartTotal = cartItems.reduce((sum, ci) => sum + ci.product.price * ci.quantity, 0);
+    const lines = cartItems
+      .map((ci) => `• ${ci.product.name} (×${ci.quantity}) — ${formatEGP(ci.product.price * ci.quantity, 'ar')}`)
+      .join('\n');
+    return {
+      text: `🛒 **محتويات سلة مشترياتك الحالية:**\n${lines}\n\n💰 **الإجمالي:** ${formatEGP(cartTotal, 'ar')}\nتقدر تفتح السلة وتكمل الطلب في أي وقت ✨`,
+      matchedByKnowledgeBase: true,
+      intent: 'cart_inquiry',
+      suppressStoreProducts: true,
+      sentiment,
+    };
+  }
+
+  // 4. Exact KB Match (score >= 900) preserves all 1,900+ curated Egyptian/emotional/FAQ answers cleanly!
+  const kbMatches = findBestKnowledgeMatches(input, kb);
+  if (kbMatches.length > 0 && kbMatches[0].score >= 900) {
+    const best = kbMatches[0].item;
+    const shouldShowProducts =
+      userRequestedProducts &&
+      (best.category === 'models' || best.category === 'recommendations');
+    const relatedProducts = shouldShowProducts
+      ? findMatchingProducts(input, products).slice(0, 2)
+      : undefined;
+    return {
+      text: hydrateKnowledgeAnswer(best.answer, settings),
+      suggestedProducts: relatedProducts?.length ? relatedProducts : undefined,
+      matchedByKnowledgeBase: true,
+      matchedQuestionId: best.id,
+      intent: best.category === 'greetings' ? 'humor_or_sentiment' : 'store_catalog_price',
+      suppressStoreProducts: !shouldShowProducts,
+      sentiment,
+    };
+  }
+
+  // 5. Check deleted / out-of-stock / unavailable external product BEFORE general FAQ fallbacks
+  const unavailableCheck = extractUnavailableExternalModel(
+    input,
+    products,
+    deletedProductsHistory
+  );
+  if (unavailableCheck?.reason === 'deleted' && unavailableCheck.matchedDeleted) {
+    const delProd = unavailableCheck.matchedDeleted;
+    return {
+      text: `للأسف موديل **${delProd.name}** خلصان حالياً ومش متوفر في مخزون وجيه ستور دلوقتي 😔🙏.\n📌 لو حابب تعرف مواصفاته وسعره الاسترشادي بره المحل، تقدر تشوف آخر تفاصيله المسجلة (${delProd.specs} · ~${formatEGP(delProd.price, 'ar')} استرشادياً).\n\n🔔 **ولما يتوفر في المتجر هبعتلك إشعار فوراً!**`,
+      matchedByKnowledgeBase: true,
+      intent: 'unavailable_external_lookup',
+      unavailableRequestedModel: delProd.name,
+      suppressStoreProducts: true,
+      sentiment,
+    };
+  }
+
+  // 6. Product-specific Tax & Customs Queries (reads live Firestore product fields!)
   const isTaxQuestion =
     q.includes('ضريب') ||
     q.includes('جمارك') ||
@@ -549,13 +804,16 @@ function processSingleQuestion(
       const summaries = matched.slice(0, 2).map(formatProductTaxSummary).join('\n\n');
       return {
         text: `فحصتلك بيانات المنتج في مخزون وجيه ستور حالياً 🔍:\n\n${summaries}`,
-        suggestedProducts: matched.slice(0, 2),
+        suggestedProducts: userRequestedProducts ? matched.slice(0, 2) : undefined,
         matchedByKnowledgeBase: true,
+        intent: 'tax_customs',
+        suppressStoreProducts: !userRequestedProducts,
+        sentiment,
       };
     }
   }
 
-  // 5. Live Store Address & Working Hours (always synced with live StoreSettings!)
+  // 7. Live Store Address & Working Hours (always synced with live StoreSettings!)
   if (
     q.includes('مكانكم') ||
     q.includes('عنوان') ||
@@ -567,6 +825,9 @@ function processSingleQuestion(
     return {
       text: `إحنا في مقر **${settings.storeName}** 📍❤️\n• العنوان: ${settings.address}\n• رابط الخريطة: ${settings.mapsUrl}\nوتقدر تطلب أونلاين من التطبيق وهنوصلهولك لحد باب بيتك!`,
       matchedByKnowledgeBase: true,
+      intent: 'store_catalog_price',
+      suppressStoreProducts: true,
+      sentiment,
     };
   }
 
@@ -574,26 +835,123 @@ function processSingleQuestion(
     return {
       text: `مواعيد عمل الفرع يومياً من الساعة **${settings.openingHour}** حتى **${settings.closingHour}** 🕒💛 (ويوم الجمعة بعد الصلاة مباشرة).\nوالتطبيق شغال معاك 24 ساعة تقدر تطلب منه في أي وقت!`,
       matchedByKnowledgeBase: true,
+      intent: 'store_catalog_price',
+      suppressStoreProducts: true,
+      sentiment,
     };
   }
 
-  // 6. High-confidence match from the 1,300+ Cloud-Synced Q&A Knowledge Base
-  const kbMatches = findBestKnowledgeMatches(input, kb);
+  // 8. Brand release date / company updates -> Always route to Gemini + Google Search Grounding for exact dates!
+  if (isBrandReleaseOrUpdateQuery(input)) {
+    const brandTrackerHit = findBrandReleaseOrUpdateInfo(input);
+    const relatedTicker = tickerNews.find((tn) =>
+      normInput.includes(normalizeArabicText(tn.brand))
+    );
+    const offlineSummary = brandTrackerHit
+      ? `📅 **تحديثات ومواعيد ${brandTrackerHit.brand}:**\n• أحدث نظام وواجهة: **${brandTrackerHit.latestOsAndUi}**\n• أحدث الإصدارات:\n${brandTrackerHit.recentFlagships.map((r) => `  - ${r.model}: ${r.launchDate}`).join('\n')}\n• الإصدارات القادمة:\n${brandTrackerHit.upcomingReleases.map((u) => `  - ${u.model}: ${u.expectedWindow} (${u.highlights})`).join('\n')}${relatedTicker ? `\n\n📰 من شريط أخبار المتجر: ${relatedTicker.title}` : ''}`
+      : '';
+
+    return {
+      text: offlineSummary,
+      matchedByKnowledgeBase: false,
+      requiresLiveGeminiOrGrounding: true,
+      intent: 'brand_release_update',
+      unavailableRequestedModel: unavailableCheck?.modelName,
+      suppressStoreProducts: true,
+      sentiment,
+    };
+  }
+
+  // 9. Multi-axis phone comparison (Phase 1 & 2) runs BEFORE generic brand-vs-brand FAQs
+  const comparison = buildPhoneComparisonReply(input, products);
+  if (comparison) {
+    return {
+      text: comparison.reply,
+      suggestedProducts: userRequestedProducts ? comparison.suggestedProducts : undefined,
+      priceReferences: comparison.priceReferences,
+      matchedByKnowledgeBase: true,
+      intent: 'phone_comparison',
+      suppressStoreProducts: !userRequestedProducts,
+      sentiment,
+    };
+  }
+
+  // 9.5 Guided Interactive Needs Discovery ("عايز موبايل؟ عايزه للشغل ولا اللعب ولا البرمجة ولا المونتاج؟")
+  const discovery = detectNeedsDiscoveryPrompt(input, products);
+  if (discovery) {
+    return {
+      text: discovery.reply,
+      suggestedProducts: discovery.suppressStoreProducts ? undefined : discovery.suggestedProducts,
+      matchedByKnowledgeBase: true,
+      intent: discovery.stage === 'recommend' ? 'phone_recommendation' : 'clarification_needed',
+      suppressStoreProducts: discovery.suppressStoreProducts,
+      interactiveOptions: discovery.interactiveOptions,
+      needsDiscoveryDomain: discovery.domain,
+      sentiment,
+    };
+  }
+
+  // 10. Multi-meaning, ambiguous, or Socratic counter-question check
+  const multiClarification = detectMultiMeaningOrClarifyingQuery(input);
+  if (multiClarification) {
+    return {
+      text: multiClarification,
+      matchedByKnowledgeBase: true,
+      intent: 'multi_meaning_clarification',
+      suppressStoreProducts: true,
+      sentiment,
+    };
+  }
+
+  // 11. Unavailable / external model: fetch everything from outside + notify when available!
+  if (unavailableCheck) {
+    const priceCheck = buildInternalVsExternalPriceReply(input, products);
+    // If the model isn't in local Phone DB OR user wants rich live search, let Gemini + Google Search enrich it while keeping unavailable flag!
+    const shouldEnrichWithGemini = !priceCheck || /احدث|تاريخ|هينزل|مواصفات كاملة|عيوب|مميزات|بره|عالمي|search|specs/i.test(normInput);
+    if (priceCheck && !shouldEnrichWithGemini) {
+      return {
+        text: priceCheck.reply,
+        priceReferences: priceCheck.priceReferences,
+        matchedByKnowledgeBase: true,
+        intent: 'unavailable_external_lookup',
+        unavailableRequestedModel: unavailableCheck.modelName,
+        suppressStoreProducts: true,
+        sentiment,
+      };
+    }
+    return {
+      text: priceCheck?.reply || '',
+      priceReferences: priceCheck?.priceReferences,
+      matchedByKnowledgeBase: false,
+      requiresLiveGeminiOrGrounding: true,
+      intent: 'unavailable_external_lookup',
+      unavailableRequestedModel: unavailableCheck.modelName,
+      suppressStoreProducts: true,
+      sentiment,
+    };
+  }
+
+  // 12. High-confidence Q&A match from Cloud-Synced KB (score >= 420)
   if (kbMatches.length > 0 && kbMatches[0].score >= 420) {
     const best = kbMatches[0].item;
-    const relatedProducts =
-      best.category === 'models' || best.category === 'recommendations'
-        ? findMatchingProducts(input, products).slice(0, 2)
-        : undefined;
+    const shouldShowProducts =
+      userRequestedProducts &&
+      (best.category === 'models' || best.category === 'recommendations');
+    const relatedProducts = shouldShowProducts
+      ? findMatchingProducts(input, products).slice(0, 2)
+      : undefined;
     return {
       text: hydrateKnowledgeAnswer(best.answer, settings),
       suggestedProducts: relatedProducts?.length ? relatedProducts : undefined,
       matchedByKnowledgeBase: true,
       matchedQuestionId: best.id,
+      intent: best.category === 'greetings' ? 'humor_or_sentiment' : 'store_catalog_price',
+      suppressStoreProducts: !shouldShowProducts,
+      sentiment,
     };
   }
 
-  // 7. Budget-based recommendations ("معايا X جنيه" or "تحت X") using LIVE products
+  // 13. Budget-based recommendations ("معايا X جنيه" or "تحت X") using LIVE products
   const budgetMatch = input.match(/(\d{4,6})/);
   if (
     budgetMatch &&
@@ -602,12 +960,15 @@ function processSingleQuestion(
       q.includes('تحت') ||
       q.includes('ميزاني') ||
       q.includes('أجيب') ||
-      q.includes('اجيب'))
+      q.includes('اجيب') ||
+      q.includes('budget') ||
+      q.includes('around'))
   ) {
     const budget = Number(budgetMatch[1]);
     const nearBudget = products
       .filter(
         (p) =>
+          p.inStock !== false &&
           p.condition !== 'service' &&
           p.condition !== 'accessory' &&
           p.price <= budget * 1.15 &&
@@ -621,119 +982,121 @@ function processSingleQuestion(
         text: `في حدود ميزانية **${formatEGP(budget, 'ar')}** دي أفضل الأجهزة المتوفرة حالياً في وجيه ستور 📱🔥:\n\n${nearBudget.map(formatProductBrief).join('\n\n')}`,
         suggestedProducts: nearBudget,
         matchedByKnowledgeBase: true,
+        intent: 'phone_recommendation',
+        suppressStoreProducts: false,
+        sentiment,
       };
     }
   }
 
-  // 8. Check direct product match in live stock (unless user asked a comparison/vs/feature KB question with strong KB match)
-  const isComparisonOrSpecificQuestion =
-    kbMatches.length > 0 &&
-    kbMatches[0].score >= 220 &&
-    (q.includes('فرق') || q.includes('مقارن') || q.includes('احسن') || q.includes('أحسن') || q.includes('ولا'));
-
-  if (!isComparisonOrSpecificQuestion) {
-    const exactProducts = findMatchingProducts(input, products);
-    if (exactProducts.length > 0) {
-      return {
-        text: `اتفضل تفاصيل وأسعار البحث من مخزون وجيه ستور الحي 📱✨:\n\n${exactProducts.map(formatProductBrief).join('\n\n')}\n\nتحب أضيفلك جهاز منهم للسلة ولا نقارنه بموديل تاني؟`,
-        suggestedProducts: exactProducts,
-        matchedByKnowledgeBase: true,
-      };
-    }
-  }
-
-  // 9. Broad match across the full 1,300+ Cloud-Synced Q&A Knowledge Base
-  if (kbMatches.length > 0 && kbMatches[0].score >= 135) {
-    const best = kbMatches[0].item;
-    const relatedProducts =
-      best.category === 'models' || best.category === 'recommendations'
-        ? findMatchingProducts(`${input} ${best.question}`, products).slice(0, 2)
-        : undefined;
+  // 14. Direct in-stock product lookup ONLY when user asked for product / price / model specs
+  const exactProducts = userRequestedProducts ? findMatchingProducts(input, products) : [];
+  if (exactProducts.length > 0 && userRequestedProducts) {
     return {
-      text: hydrateKnowledgeAnswer(best.answer, settings),
-      suggestedProducts: relatedProducts?.length ? relatedProducts : undefined,
+      text: `اتفضل تفاصيل وأسعار البحث من مخزون وجيه ستور الحي (أسعار رسمية داخل المحل ✅) 📱✨:\n\n${exactProducts.map(formatProductBrief).join('\n\n')}\n\nتحب أضيفلك جهاز منهم للسلة ولا نقارنه بموديل تاني؟`,
+      suggestedProducts: exactProducts,
       matchedByKnowledgeBase: true,
-      matchedQuestionId: best.id,
+      intent: 'store_catalog_price',
+      suppressStoreProducts: false,
+      sentiment,
     };
   }
 
-  // 10. Fuzzy deleted product fallback
-  const deletedMatches = findMatchingProducts(input, deletedProductsHistory);
-  if (deletedMatches.length > 0) {
-    const alt = products.filter((p) => p.brand === deletedMatches[0].brand).slice(0, 2);
-    return {
-      text: `للأسف موديل **${deletedMatches[0].name}** خلصان حالياً ومش متوفر في المخزون دلوقتي 😔🙏.${
-        alt.length > 0
-          ? `\nبس تقدر تشوف البدائل المتاحة من نفس الفئة:\n\n${alt.map(formatProductBrief).join('\n\n')}`
-          : ''
-      }`,
-      suggestedProducts: alt,
-      matchedByKnowledgeBase: true,
-    };
-  }
-
-  // 11. Use-case & brand fallbacks
-  if (q.includes('ببجي') || q.includes('العاب') || q.includes('ألعاب') || q.includes('جيمنج')) {
-    const gaming = products
-      .filter((p) => /120|144|elite|gen 3|8200|8300|9300|9400|gt/i.test(`${p.specs} ${p.name}`))
-      .slice(0, 4);
-    if (gaming.length > 0) {
-      return {
-        text: `للألعاب وببجي بدون تقطيع وشاشات 120Hz/144Hz، دول أقوى الترشيحات المتاحة حالياً 🎮🔥:\n\n${gaming.map(formatProductBrief).join('\n\n')}`,
-        suggestedProducts: gaming,
-        matchedByKnowledgeBase: true,
-      };
-    }
-  }
-
-  if (q.includes('كسر زيرو') || q.includes('مستعمل')) {
-    const used = products.filter((p) => p.category === 'used' || p.condition === 'kasr-zero' || p.condition === 'used');
-    if (used.length > 0) {
-      return {
-        text: `دي الأجهزة **المستعملة وكسر الزيرو المضمونة** المتاحة حالياً بضمان وفاتورة وجيه ستور ✨🔋:\n\n${used.map(formatProductBrief).join('\n\n')}`,
-        suggestedProducts: used,
-        matchedByKnowledgeBase: true,
-      };
-    }
-  }
-
-  const brandMap: Array<{ keys: string[]; brand: Product['brand']; label: string }> = [
-    { keys: ['سامسونج', 'samsung'], brand: 'Samsung', label: 'سامسونج' },
-    { keys: ['ايفون', 'آيفون', 'ابل', 'أبل', 'iphone', 'apple'], brand: 'Apple', label: 'أبل آيفون' },
-    { keys: ['شاومي', 'شاومى', 'ريدمي', 'بوكو', 'xiaomi', 'redmi', 'poco'], brand: 'Xiaomi', label: 'شاومي وريدمي وبوكو' },
-    { keys: ['اوبو', 'أوبو', 'oppo'], brand: 'OPPO', label: 'أوبو' },
-    { keys: ['فيفو', 'vivo'], brand: 'Vivo', label: 'فيفو' },
-    { keys: ['انفينيكس', 'إنفينيكس', 'infinix'], brand: 'Infinix', label: 'إنفينيكس' },
-    { keys: ['صيانة', 'شاشة', 'باغة', 'سوفت', 'بطارية'], brand: 'Maintenance', label: 'الصيانة المعتمدة' },
-    { keys: ['اكسسوار', 'إكسسوار', 'شاحن', 'سماعة', 'جراب', 'باور'], brand: 'Accessories', label: 'الإكسسوارات الأصلية' },
-  ];
-
-  for (const b of brandMap) {
-    if (b.keys.some((k) => q.includes(k))) {
-      const brandItems = products.filter((p) => p.brand === b.brand).slice(0, 4);
-      if (brandItems.length > 0) {
+  // 15. Use-case & shopping brand fallbacks ONLY when user explicitly asked for shopping/recommendations
+  if (userRequestedProducts) {
+    if (q.includes('ببجي') || q.includes('العاب') || q.includes('ألعاب') || q.includes('جيمنج') || q.includes('gaming')) {
+      const gaming = products
+        .filter((p) => p.inStock !== false && /120|144|elite|gen 3|8200|8300|9300|9400|gt/i.test(`${p.specs} ${p.name}`))
+        .slice(0, 4);
+      if (gaming.length > 0) {
         return {
-          text: `أيوة طبعاً متوفر عندنا تشكيلة **${b.label}** بأسعار السوق الحقيقية حالياً 💛📱:\n\n${brandItems.map(formatProductBrief).join('\n\n')}`,
-          suggestedProducts: brandItems,
+          text: `للألعاب وببجي بدون تقطيع وشاشات 120Hz/144Hz، دول أقوى الترشيحات المتاحة حالياً 🎮🔥:\n\n${gaming.map(formatProductBrief).join('\n\n')}`,
+          suggestedProducts: gaming,
           matchedByKnowledgeBase: true,
+          intent: 'phone_recommendation',
+          suppressStoreProducts: false,
+          sentiment,
+        };
+      }
+    }
+
+    if (q.includes('كسر زيرو') || q.includes('مستعمل')) {
+      const used = products.filter(
+        (p) => p.inStock !== false && (p.category === 'used' || p.condition === 'kasr-zero' || p.condition === 'used')
+      );
+      if (used.length > 0) {
+        return {
+          text: `دي الأجهزة **المستعملة وكسر الزيرو المضمونة** المتاحة حالياً بضمان وفاتورة وجيه ستور ✨🔋:\n\n${used.map(formatProductBrief).join('\n\n')}`,
+          suggestedProducts: used,
+          matchedByKnowledgeBase: true,
+          intent: 'store_catalog_price',
+          suppressStoreProducts: false,
+          sentiment,
         };
       }
     }
   }
 
-  // 12. Emotional tone fallback (understands mood/reconciliation/distress/joy even in unseen wording)
-  const emotionReply = detectCustomerEmotion(input);
-  if (emotionReply) {
+  // 16. If customer only expressed feelings/mood (no concrete question or product request), reply warmly!
+  const hasRealQuestionWords =
+    /[؟?]/.test(input) ||
+    /(?:^|\s)(?:امتى|امتي|سعر|اسعار|بكام|هينزل|تحديث|يعني ايه|كيف|ازاي|فين|ليه|كم|كام|هل|ما هو|ما هي|ايه الفرق|قارن|مواصفات|اشتري|اطلب|رشحلي|تنصحني|what|why|how|when|where|which|price|specs|compare|buy)(?:\s|$)/i.test(
+      normInput
+    ) ||
+    normInput.split(' ').filter(Boolean).length >= 22;
+
+  if (sentiment.empathyResponse && !hasRealQuestionWords) {
     return {
-      text: emotionReply,
+      text: sentiment.empathyResponse,
       matchedByKnowledgeBase: true,
+      intent: 'humor_or_sentiment',
+      suppressStoreProducts: true,
+      sentiment,
     };
   }
 
-  // Fallback: let server Gemini ("جيفي") answer with live store context + top KB grounding + emotion
+  // 17. Alert summary query
+  if (/(?:اشعاراتي المحجوزه|تنبيهات التوفر|منتظر توفر)/i.test(normInput) && stockAlerts.length > 0) {
+    const activeWatch = stockAlerts
+      .filter((a) => !a.fulfilled)
+      .slice(0, 5)
+      .map((a) => `• ${a.modelTitle}`)
+      .join('\n');
+    if (activeWatch) {
+      return {
+        text: `🔔 **الأجهزة اللي مفعّل عليها تنبيه التوفر حالياً:**\n${activeWatch}\nأول ما أي موديل منهم يوصل المخزون هيوصلك إشعار فوري!`,
+        matchedByKnowledgeBase: true,
+        intent: 'store_catalog_price',
+        suppressStoreProducts: true,
+        sentiment,
+      };
+    }
+  }
+
+  // 17.5 High-confidence match from the 106,000+ Egyptian Dialect & Multi-Domain Corpus
+  const corpusHits = searchEgyptian100kCorpus(input, 2);
+  if (corpusHits.length > 0 && corpusHits[0].score >= 82) {
+    const topCorpus = corpusHits[0].record;
+    const prefix = sentiment.empathyPrefix ? `${sentiment.empathyPrefix}\n\n` : '';
+    return {
+      text: `${prefix}${topCorpus.a}`,
+      matchedByKnowledgeBase: true,
+      matchedQuestionId: topCorpus.id,
+      intent: 'general_knowledge',
+      suppressStoreProducts: true,
+      sentiment,
+    };
+  }
+
+  // 18. Route ALL unknown, multilingual, Arabizi, complex, multi-meaning, and general-world queries
+  // directly to Server Gemini API ("gemini-4-hydrogen") + Google Search Grounding!
   return {
     text: '',
     matchedByKnowledgeBase: false,
+    intent: 'general_knowledge',
+    sentiment,
+    suppressStoreProducts: !userRequestedProducts,
+    requiresLiveGeminiOrGrounding: true,
   };
 }
 
@@ -741,12 +1104,7 @@ const NUMBER_BADGES = ['1️⃣', '2️⃣', '3️⃣', '4️⃣', '5️⃣', '6
 
 export function processCustomerMessage(
   rawInput: string,
-  context: {
-    products: Product[];
-    deletedProductsHistory: Product[];
-    settings: StoreSettings;
-    knowledgeBase?: AiKnowledgeItem[];
-  }
+  context: ProcessMessageContext
 ): AssistantReply {
   const input = rawInput.trim();
   const kb =
@@ -759,6 +1117,7 @@ export function processCustomerMessage(
     return {
       text: 'عذراً يا فندم، بيانات لوحة الإدارة والرمز السري محمية ومخصصة لإدارة المتجر فقط ولا يمكنني الاطلاع عليها أو عرضها 🔒🛡️. أقدر أساعدك في اختيار موبايل أو معرفة الأسعار والضريبة فوراً!',
       matchedByKnowledgeBase: true,
+      suppressStoreProducts: true,
     };
   }
 
@@ -776,9 +1135,13 @@ export function processCustomerMessage(
   const unmatchedQuestions: string[] = [];
   const suggestedMap = new Map<string, Product>();
   let shouldSaveReport = false;
+  let detectedProblemModule: AppModuleId | undefined;
+  let unavailableModel: string | undefined;
+  let anyProductRequested = isProductDisplayRequested(input);
   const reportMessages: string[] = [];
 
   for (const part of parts) {
+    if (isProductDisplayRequested(part)) anyProductRequested = true;
     const res = processSingleQuestion(part, {
       ...context,
       knowledgeBase: kb,
@@ -787,6 +1150,12 @@ export function processCustomerMessage(
     if (res.shouldSaveReport) {
       shouldSaveReport = true;
       if (res.reportMessage) reportMessages.push(res.reportMessage);
+    }
+    if (res.detectedProblemModule && !detectedProblemModule) {
+      detectedProblemModule = res.detectedProblemModule;
+    }
+    if (res.unavailableRequestedModel && !unavailableModel) {
+      unavailableModel = res.unavailableRequestedModel;
     }
     for (const prod of res.suggestedProducts || []) {
       if (!suggestedMap.has(prod.id)) {
@@ -809,7 +1178,10 @@ export function processCustomerMessage(
     }
   }
 
-  const combinedSuggested = Array.from(suggestedMap.values()).slice(0, 4);
+  const combinedSuggested = anyProductRequested
+    ? Array.from(suggestedMap.values()).slice(0, 4)
+    : [];
+  const wholeSentiment = analyzeCustomerSentiment(input);
 
   if (unmatchedQuestions.length === 0 && matchedReplies.length > 0) {
     const formatted =
@@ -823,12 +1195,15 @@ export function processCustomerMessage(
       text: formatted,
       shouldSaveReport: shouldSaveReport || undefined,
       reportMessage: reportMessages.length ? reportMessages.join(' | ') : undefined,
+      detectedProblemModule,
       suggestedProducts: combinedSuggested.length ? combinedSuggested : undefined,
       matchedByKnowledgeBase: true,
+      unavailableRequestedModel: unavailableModel,
+      suppressStoreProducts: !anyProductRequested,
+      sentiment: wholeSentiment,
     };
   }
 
-  // Hybrid case: some questions answered locally, some need Gemini
   return {
     text:
       matchedReplies.length > 0
@@ -840,7 +1215,11 @@ export function processCustomerMessage(
     unmatchedQuestions: unmatchedQuestions.length ? unmatchedQuestions : undefined,
     shouldSaveReport: shouldSaveReport || undefined,
     reportMessage: reportMessages.length ? reportMessages.join(' | ') : undefined,
+    detectedProblemModule,
     suggestedProducts: combinedSuggested.length ? combinedSuggested : undefined,
     matchedByKnowledgeBase: false,
+    unavailableRequestedModel: unavailableModel,
+    suppressStoreProducts: !anyProductRequested,
+    sentiment: wholeSentiment,
   };
 }

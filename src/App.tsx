@@ -34,15 +34,29 @@ import type {
   UserNotification,
   UserReport,
 } from './types/store';
+import type { AppModuleId, IncidentReport, ModuleHealthInfo, SessionMemoryState } from './types/givy';
 import { mergeAiKnowledgeWithDefaults } from './utils/aiAssistant';
 import {
+  createEmptySessionMemory,
+  getOrCreateIsolatedSessionId,
+  loadIsolatedUserMemory,
+  saveIsolatedUserMemory,
+} from './utils/conversationMemory';
+import { createInitialModuleHealth } from './utils/selfRecovery';
+import {
   filterProducts,
+  formatEGP,
   isDarkEffectiveTheme,
   mergeCatalogWithDefaults,
   removeProductCleanly,
   resolveEffectiveTheme,
   restoreDeletedProduct,
 } from './utils/storeLogic';
+import {
+  matchAndFulfillStockAlerts,
+  normalizeModelMatchKey,
+  upsertGivyStockAlert,
+} from './utils/stockAlertsLogic';
 import { useOnlineStatus } from './utils/pwa';
 import { Header } from './components/Header';
 import { LiveBrandTicker } from './components/LiveBrandTicker';
@@ -183,14 +197,123 @@ export default function App() {
   const [userSettingsOpen, setUserSettingsOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [aiOpen, setAiOpen] = useState(false);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([
-    {
-      id: 'welcome-1',
-      sender: 'ai',
-      text: 'أهلاً بيك يا فندم في وجيه ستور - وجيه لخدمات المحمول! ❤️📱\nأنا "جيفي" مساعد وجيه الذكي البشري، اسألني عن أي موبايل، سعره في السوق المصري، حالة الضريبة والشهور، أو قولي ميزانيتك وأنا أرشحلك الأنسب فوراً (ومتنساش تضحك معايا لو حبيت 😂💛).',
-      timestamp: new Date().toISOString(),
-    },
-  ]);
+  const isolatedSessionId = useMemo(() => getOrCreateIsolatedSessionId(), []);
+  const initialMemoryLoad = useMemo(
+    () => loadIsolatedUserMemory(isolatedSessionId),
+    [isolatedSessionId]
+  );
+  const defaultWelcomeMsg: ChatMessage = {
+    id: 'welcome-1',
+    sender: 'ai',
+    text: 'أهلاً بيك يا فندم في G Store / وجيه ستور (وجيه لخدمات المحمول)! ❤️📱\nأنا "جيفي" مساعدك الذكي المتطور: اسألني عن أي موبايل، قارن أجهزة، اعرف الأسعار الرسمية والاسترشادية وحالة الضريبة، أو اسألني في أي موضوع عام (علوم، برمجة، تعليم، أو دردشة وهزار مصري 😂💛).',
+    timestamp: new Date().toISOString(),
+  };
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>(() =>
+    initialMemoryLoad.messages.length > 0 ? initialMemoryLoad.messages : [defaultWelcomeMsg]
+  );
+  const [sessionMemory, setSessionMemory] = useState<SessionMemoryState>(
+    () => initialMemoryLoad.memory
+  );
+  const [restoredMemoryNotice, setRestoredMemoryNotice] = useState<boolean>(
+    initialMemoryLoad.restoredFromBackup
+  );
+  const [moduleHealth, setModuleHealth] = useState<Record<AppModuleId, ModuleHealthInfo>>(
+    () => createInitialModuleHealth()
+  );
+  const [incidents, setIncidents] = useState<IncidentReport[]>([]);
+  const deliveredAlertIdsRef = useRef<Set<string>>(
+    (() => {
+      try {
+        const raw = localStorage.getItem('givy_delivered_alerts_v1');
+        return new Set<string>(raw ? (JSON.parse(raw) as string[]) : []);
+      } catch {
+        return new Set<string>();
+      }
+    })()
+  );
+
+  const deliverFulfilledStockAlerts = (alerts: StockAlertSubscription[]) => {
+    const matchesForThisUser = alerts.filter(
+      (sa) =>
+        sa.fulfilled === true &&
+        !deliveredAlertIdsRef.current.has(sa.id) &&
+        (!sa.requesterSessionId || sa.requesterSessionId === isolatedSessionId)
+    );
+    if (matchesForThisUser.length === 0) return;
+
+    for (const sa of matchesForThisUser) {
+      deliveredAlertIdsRef.current.add(sa.id);
+      const productLabel = sa.fulfilledProductName || sa.modelTitle;
+      const priceLabel = sa.fulfilledProductPrice
+        ? ` بسعر ${formatEGP(sa.fulfilledProductPrice, 'ar')}`
+        : '';
+      const notifTitle = `توفر الآن: ${productLabel} 🎉`;
+      const notifBody = `الموديل اللي سألت عنه (${sa.modelTitle}) وصل مخزون وجيه ستور الآن${priceLabel}! تقدر تطلبه فوراً.`;
+
+      setNotifications((prev) => [
+        {
+          id: `notif-restock-${sa.id}`,
+          title: notifTitle,
+          body: notifBody,
+          type: 'restock',
+          read: false,
+          createdAt: sa.fulfilledAt || new Date().toISOString(),
+        },
+        ...prev,
+      ]);
+
+      setChatMessages((prev) => [
+        ...prev,
+        {
+          id: `ai-restock-${sa.id}`,
+          sender: 'ai',
+          text: `🔔🎉 **خبر حلو يا فندم!** الموديل **${productLabel}** اللي سألت عنه قبل كده وطلبت إشعاره توفر الآن رسمياً في مخزون وجيه ستور${priceLabel}! ❤️📱\nتقدر تطلبه دلوقتي أو تسألني عن تفاصيله وضريبته فوراً!`,
+          timestamp: sa.fulfilledAt || new Date().toISOString(),
+          isOrderNotification: true,
+        },
+      ]);
+
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification(notifTitle, { body: notifBody });
+        } catch {
+          // ignore notification constructor errors in restricted iframes
+        }
+      }
+    }
+
+    try {
+      localStorage.setItem(
+        'givy_delivered_alerts_v1',
+        JSON.stringify(Array.from(deliveredAlertIdsRef.current).slice(-200))
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  };
+
+  // Persist isolated per-user conversation memory & backup snapshot
+  useEffect(() => {
+    saveIsolatedUserMemory(isolatedSessionId, sessionMemory, chatMessages);
+  }, [isolatedSessionId, sessionMemory, chatMessages]);
+
+  // Periodically check server module health on boot
+  useEffect(() => {
+    fetch('/api/health/modules')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.modules && Array.isArray(data.modules)) {
+          setModuleHealth((prev) => {
+            const next = { ...prev };
+            for (const m of data.modules as ModuleHealthInfo[]) {
+              next[m.id] = m;
+            }
+            return next;
+          });
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Apply Language RTL/LTR
   useEffect(() => {
@@ -304,6 +427,7 @@ export default function App() {
         }
         if (Array.isArray(c.stockAlerts)) {
           setStockAlerts(c.stockAlerts);
+          deliverFulfilledStockAlerts(c.stockAlerts);
         }
         if (
           typeof c.adminPin === 'string' &&
@@ -608,6 +732,24 @@ export default function App() {
     await persistCloudPatch({ userReports: nextReports });
   };
 
+  const handleRecordIncident = async (incident: IncidentReport) => {
+    setIncidents((prev) => [incident, ...prev].slice(0, 50));
+    try {
+      await fetch('/api/incidents', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(incident),
+      });
+    } catch {
+      // fallback already kept in client state
+    }
+    try {
+      await saveCloudData(incident, `givy_incidents/${incident.id}`);
+    } catch {
+      // safe non-blocking
+    }
+  };
+
   const handleResolveReport = async (reportId: string) => {
     const nextReports = userReports.map((r) =>
       r.id === reportId
@@ -640,12 +782,31 @@ export default function App() {
       id: `alert-${Date.now()}`,
       newsId: newsItem.id,
       modelTitle: newsItem.title,
+      normalizedKey: normalizeModelMatchKey(newsItem.title),
+      requesterSessionId: isolatedSessionId,
+      source: 'ticker',
       phone: phone?.trim() || undefined,
       createdAt: new Date().toISOString(),
+      fulfilled: false,
     };
     const nextAlerts = [sub, ...stockAlerts];
     setStockAlerts(nextAlerts);
     await persistCloudPatch({ stockAlerts: nextAlerts });
+  };
+
+  const handleAutoSubscribeStockAlert = async (
+    modelTitle: string,
+    phone?: string
+  ): Promise<StockAlertSubscription> => {
+    const { alert, nextAlerts } = upsertGivyStockAlert({
+      modelTitle,
+      sessionId: isolatedSessionId,
+      stockAlerts,
+      phone,
+    });
+    setStockAlerts(nextAlerts);
+    await persistCloudPatch({ stockAlerts: nextAlerts });
+    return alert;
   };
 
   const handleSaveProduct = async (product: Product) => {
@@ -654,26 +815,17 @@ export default function App() {
       ? products.map((p) => (p.id === product.id ? product : p))
       : [product, ...products];
 
-    // Check if any stock alert matches newly added/restocked product
-    const matchingAlert = stockAlerts.find((sa) =>
-      sa.modelTitle.toLowerCase().includes(product.name.split(' ').slice(0, 2).join(' ').toLowerCase())
-    );
-    if (!exists && matchingAlert) {
-      setNotifications((prev) => [
-        {
-          id: `notif-stock-${Date.now()}`,
-          title: `توفر منتج جديد: ${product.name}`,
-          body: `المنتج اللي حجزت إشعاره متوفر الآن في وجيه ستور بسعر ${product.price} ج.م!`,
-          type: 'restock',
-          read: false,
-          createdAt: new Date().toISOString(),
-        },
-        ...prev,
-      ]);
+    const { nextAlerts, newlyFulfilled } = matchAndFulfillStockAlerts(product, stockAlerts);
+    if (newlyFulfilled.length > 0) {
+      setStockAlerts(nextAlerts);
+      deliverFulfilledStockAlerts(newlyFulfilled);
     }
 
     setProducts(nextProducts);
-    await persistCloudPatch({ products: nextProducts });
+    await persistCloudPatch({
+      products: nextProducts,
+      ...(newlyFulfilled.length > 0 ? { stockAlerts: nextAlerts } : {}),
+    });
   };
 
   const handleDeleteProduct = async (productId: string) => {
@@ -702,6 +854,18 @@ export default function App() {
       deletedProductsHistory,
       productId
     );
+    const restoredProd = restored.products.find((p) => p.id === productId);
+    let nextAlerts = stockAlerts;
+    let newlyFulfilled: StockAlertSubscription[] = [];
+    if (restoredProd) {
+      const matchRes = matchAndFulfillStockAlerts(restoredProd, stockAlerts);
+      nextAlerts = matchRes.nextAlerts;
+      newlyFulfilled = matchRes.newlyFulfilled;
+      if (newlyFulfilled.length > 0) {
+        setStockAlerts(nextAlerts);
+        deliverFulfilledStockAlerts(newlyFulfilled);
+      }
+    }
     setProducts(restored.products);
     setDeletedDefaultIds(restored.deletedDefaultIds);
     setDeletedProductsHistory(restored.deletedProductsHistory);
@@ -709,6 +873,7 @@ export default function App() {
       products: restored.products,
       deletedDefaultIds: restored.deletedDefaultIds,
       deletedProductsHistory: restored.deletedProductsHistory,
+      ...(newlyFulfilled.length > 0 ? { stockAlerts: nextAlerts } : {}),
     });
   };
 
@@ -855,12 +1020,31 @@ export default function App() {
         onToggle={() => setAiOpen((prev) => !prev)}
         messages={chatMessages}
         onAppendMessage={(msg) => setChatMessages((prev) => [...prev, msg])}
+        onResetConversation={() => {
+          const freshMem = createEmptySessionMemory(isolatedSessionId);
+          setSessionMemory(freshMem);
+          setChatMessages([defaultWelcomeMsg]);
+          setRestoredMemoryNotice(false);
+        }}
+        sessionMemory={sessionMemory}
+        onUpdateSessionMemory={setSessionMemory}
+        restoredMemoryNotice={restoredMemoryNotice}
+        moduleHealth={moduleHealth}
+        onUpdateModuleHealth={setModuleHealth}
+        onRecordIncident={handleRecordIncident}
+        onVerifyCloudSync={handleVerifyCloudSync}
+        isOnline={isOnline}
         products={products}
         deletedProductsHistory={deletedProductsHistory}
         knowledgeBase={aiKnowledgeBase}
         cloudSyncStatus={cloudSyncStatus}
         settings={settings}
         lang={lang}
+        cartItems={cartItems}
+        orders={orders}
+        tickerNews={tickerNews}
+        stockAlerts={stockAlerts}
+        onAutoSubscribeStockAlert={handleAutoSubscribeStockAlert}
         onSaveBugReport={handleSaveBugReport}
         onAddToCart={handleAddToCart}
         onOpenProduct={(p) => {
@@ -986,6 +1170,9 @@ export default function App() {
         cloudSyncStatus={cloudSyncStatus}
         onSaveAiKnowledgeBase={handleSaveAiKnowledgeBase}
         onVerifyCloudSync={handleVerifyCloudSync}
+        moduleHealth={moduleHealth}
+        onUpdateModuleHealth={setModuleHealth}
+        incidents={incidents}
       />
     </div>
   );

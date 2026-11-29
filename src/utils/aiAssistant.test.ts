@@ -11,17 +11,17 @@ import {
 } from './aiAssistant';
 import type { AiKnowledgeItem, Product } from '../types/store';
 
-test('AI knowledge base has 1350+ Q&As (including 700+ Egyptian everyday Q&As) and fits comfortably inside Firestore 1MB limit', () => {
+test('AI knowledge base has 1800+ Q&As (including 350+ new Egyptian colloquial Q&As) and fits comfortably inside Firestore 1MB limit', () => {
   assert.ok(
-    DEFAULT_AI_KNOWLEDGE_BASE.length >= 1350,
-    `Expected >= 1350 Q&As, got ${DEFAULT_AI_KNOWLEDGE_BASE.length}`
+    DEFAULT_AI_KNOWLEDGE_BASE.length >= 1800,
+    `Expected >= 1800 Q&As, got ${DEFAULT_AI_KNOWLEDGE_BASE.length}`
   );
   assert.ok(
     AI_KNOWLEDGE_HUMOR.length >= 55,
     `Expected >= 55 humor Q&As, got ${AI_KNOWLEDGE_HUMOR.length}`
   );
   const greetingsCount = DEFAULT_AI_KNOWLEDGE_BASE.filter((x) => x.category === 'greetings').length;
-  assert.ok(greetingsCount >= 840, `Expected >= 840 greetings/emotional/Egyptian life, got ${greetingsCount}`);
+  assert.ok(greetingsCount >= 1200, `Expected >= 1200 greetings/emotional/Egyptian life, got ${greetingsCount}`);
 
   const serializedBytes = Buffer.byteLength(
     JSON.stringify({
@@ -32,7 +32,7 @@ test('AI knowledge base has 1350+ Q&As (including 700+ Egyptian everyday Q&As) a
     'utf8'
   );
   assert.ok(
-    serializedBytes < 700_000,
+    serializedBytes < 780_000,
     `Firestore document payload (${serializedBytes} bytes) should stay safely below 1 MiB limit`
   );
 });
@@ -50,7 +50,7 @@ test('AI strictly refuses to reveal Admin PIN or admin secrets', () => {
   assert.equal(reply.text.includes('1020304050'), false);
 });
 
-test('AI responds with exact custom answers for Egyptian mood, mom-name banter, busy/free, human vs AI, and 28 Nov 2026', () => {
+test('AI responds with updated Egyptian banter, sentiment zalan reply, mom-name reply, and new colloquial phrases', () => {
   const ctx = {
     products: DEFAULT_PRODUCTS,
     deletedProductsHistory: [],
@@ -58,15 +58,20 @@ test('AI responds with exact custom answers for Egyptian mood, mom-name banter, 
     knowledgeBase: DEFAULT_AI_KNOWLEDGE_BASE,
   };
 
-  assert.equal(processCustomerMessage('امك اسمها ايه', ctx).text, 'ج وجيه استور واحترم نفسك ☺️');
+  const expectedMomReply =
+    'أصبحنا وأصبح الملك لله، هو أنت جاي ترخم علي يا عم أنت تاني؟ ما تفوق كده 😤😡🤬';
+  assert.equal(processCustomerMessage('امك اسمها ايه', ctx).text, expectedMomReply);
+  assert.equal(processCustomerMessage('اسم أمك إيه؟', ctx).text, expectedMomReply);
   assert.equal(
-    processCustomerMessage('اسم امك ايه', ctx).text,
-    'متحترم نفسك يا عم انت هو انت جاي تصطبح عليا 😤😡🤬🤬'
+    processCustomerMessage('هل أنت زعلان؟', ctx).text,
+    'لا يا غالي، هزعل من مين غير من أم الشبكة اللي 24 ساعة زي الزفت دي 😂'
   );
   assert.equal(
     processCustomerMessage('انت زعلان فشغلك ده', ctx).text,
-    'لا ي غالى هزعل من مين غير من ام الشبكه الى 24 ساعه زي الوفت دي🤣🤣🤣'
+    'لا يا غالي، هزعل من مين غير من أم الشبكة اللي 24 ساعة زي الزفت دي 😂'
   );
+  assert.ok(processCustomerMessage('المهم إيه بقى؟', ctx).text.includes('تروق بالك'));
+  assert.ok(processCustomerMessage('مش عارف إيه بقى', ctx).text.includes('مش عارف إيه بقى'));
   assert.equal(
     processCustomerMessage('انت عامل ايه', ctx).text,
     'الحمدلله يابا الحمدلله ياحبيبي الحمدلله ياغالى حل عني بقا علشان انا مش فايق 🤣 بهزر شوف عايز ايه'
@@ -115,7 +120,7 @@ test('AI detects customer emotions and answers multiple questions in a single me
   const multi1 = processCustomerMessage('انت عامل ايه؟ واسم امك ايه؟ وانت فاضي ولا مشغول؟', ctx);
   assert.equal(multi1.matchedByKnowledgeBase, true);
   assert.ok(multi1.text.includes('الحمدلله يابا'));
-  assert.ok(multi1.text.includes('جاي تصطبح عليا'));
+  assert.ok(multi1.text.includes('أصبحنا وأصبح الملك لله'));
   assert.ok(multi1.text.includes('عمالين نزن اهو'));
 
   // Multi-question with mixed humor + live store product lookup without question marks
@@ -124,7 +129,7 @@ test('AI detects customer emotions and answers multiple questions in a single me
     ctx
   );
   assert.equal(multi2.matchedByKnowledgeBase, true);
-  assert.ok(multi2.text.includes('ام الشبكه'));
+  assert.ok(multi2.text.includes('أم الشبكة'));
   assert.ok(multi2.text.includes('بحب الهزار شوية'));
   assert.ok(multi2.text.includes('Galaxy S25 Ultra'));
   assert.ok((multi2.suggestedProducts?.length || 0) >= 1);
