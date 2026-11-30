@@ -3,6 +3,7 @@ import { GitCompareArrows, Heart, PlayCircle, ShoppingCart, Smartphone, Wrench, 
 import type { Language, Product } from '../types/store';
 import { formatEGP, getTaxBadgeSummary } from '../utils/storeLogic';
 import { OFFICIAL_LOGO_URL } from '../data/defaultCatalog';
+import { resolveColorHex } from '../utils/productScanner';
 
 interface ProductCardProps {
   product: Product;
@@ -240,6 +241,25 @@ export const ProductCard: React.FC<ProductCardProps> = ({
           </button>
 
           <p className="mt-1.5 text-xs leading-relaxed opacity-75 line-clamp-2">{product.specs}</p>
+
+          {product.colors && product.colors.length > 0 && (
+            <div className="mt-2 flex items-center gap-1.5">
+              <div className="flex items-center -space-x-1 rtl:space-x-reverse">
+                {product.colors.slice(0, 5).map((c) => (
+                  <span
+                    key={c}
+                    title={c}
+                    className="h-3.5 w-3.5 rounded-full border border-black/25 shadow-xs"
+                    style={{ backgroundColor: resolveColorHex(c) }}
+                  />
+                ))}
+              </div>
+              <span className="truncate text-[10px] font-bold opacity-75">
+                {product.colors.slice(0, 2).join(' · ')}
+                {product.colors.length > 2 ? ` (+${product.colors.length - 2})` : ''}
+              </span>
+            </div>
+          )}
 
           {/* Tax & Installment Months Line */}
           <p

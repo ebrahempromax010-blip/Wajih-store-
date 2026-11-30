@@ -29,6 +29,7 @@ import {
   updateMemoryFromTurn,
 } from './conversationMemory';
 import { createInitialModuleHealth, runSafeRecoverySequence } from './selfRecovery';
+import { lookupScannedFallbackProduct, parseScannedProductJson } from './productScanner';
 import type { Order, Product, StockAlertSubscription } from '../types/store';
 
 const baseCtx = {
@@ -173,10 +174,10 @@ test('Sentiment analyzer supports Arabizi, emoji-only messages, and loving empat
   assert.ok(emojiLove.empathyResponse);
 });
 
-test('Live cart inquiry and WG- tracking code order tracking work with app state', () => {
+test('Live cart inquiry and WG-/WM- tracking code order tracking work with app state', () => {
   const sampleOrder: Order = {
     id: 'ord-1',
-    trackingCode: 'WG-88421',
+    trackingCode: 'WM-8842',
     customerName: 'أحمد',
     phone: '01000000000',
     governorate: 'القاهرة',
@@ -194,13 +195,13 @@ test('Live cart inquiry and WG- tracking code order tracking work with app state
     createdAt: '2026-11-29T10:00:00Z',
   };
 
-  const trackHit = processCustomerMessage('حالة الطلب WG-88421 إيه؟', {
+  const trackHit = processCustomerMessage('حالة الطلب WM-8842 إيه؟', {
     ...baseCtx,
     orders: [sampleOrder],
   });
   assert.equal(trackHit.intent, 'order_tracking');
   assert.equal(trackHit.suppressStoreProducts, true);
-  assert.ok(trackHit.text.includes('WG-88421'));
+  assert.ok(trackHit.text.includes('WM-8842'));
   assert.ok(trackHit.text.includes('تم الشحن'));
 
   const cartHit = processCustomerMessage('السلة فيها إيه دلوقتي؟', {
@@ -235,7 +236,6 @@ test('100,000+ Egyptian dialect Q&A corpus initializes fast and searches accurat
 });
 
 test('Interactive Needs Discovery guides customers step-by-step from broad inquiry to domain and tailored catalog picks', () => {
-  // Step 1: Broad opening inquiry asks detailed questions & provides clickable options (work, gaming, programming, editing...)
   const openStep = processCustomerMessage('عايز أشتري موبايل ومحتار', baseCtx);
   assert.equal(openStep.intent, 'clarification_needed');
   assert.equal(openStep.suppressStoreProducts, true);
@@ -243,14 +243,12 @@ test('Interactive Needs Discovery guides customers step-by-step from broad inqui
   assert.deepEqual(openStep.interactiveOptions, MAIN_DISCOVERY_OPTIONS);
   assert.ok(openStep.text.includes('عايزه لإيه بالظبط'));
 
-  // Step 2: Selecting "للمنتاج" or "للبرمجة" asks clarifying domain details + emits budget chips
   const domainStep = processCustomerMessage('عايز حاجة للمنتاج', baseCtx);
   assert.equal(domainStep.intent, 'clarification_needed');
   assert.equal(domainStep.needsDiscoveryDomain, 'editing');
   assert.equal(domainStep.suppressStoreProducts, true);
   assert.ok((domainStep.interactiveOptions?.length || 0) >= 3);
 
-  // Step 3: Conversation memory carries domain into budget chip click -> returns real matching products
   let mem = createEmptySessionMemory('usr_discovery');
   mem = updateMemoryFromTurn(mem, '💻 للبرمجة والتقنية');
   assert.equal(mem.preferredUsageDomain, 'programming');
@@ -262,8 +260,29 @@ test('Interactive Needs Discovery guides customers step-by-step from broad inqui
   assert.equal(recStep.suppressStoreProducts, false);
   assert.ok((recStep.suggestedProducts?.length || 0) > 0);
 
-  // Verify direct detection helper matches main categories cleanly
   assert.ok(detectNeedsDiscoveryPrompt('عايز موبايل', DEFAULT_PRODUCTS)?.interactiveOptions?.length);
+});
+
+test('Admin QR/Barcode product scanner parses Gemini JSON and falls back cleanly for retail barcodes & models', () => {
+  const parsed = parseScannedProductJson(
+    '```json\n{"name":"Samsung Galaxy S25 Ultra","brand":"Samsung","model":"SM-S938B","colors":["Titanium Black","Titanium Gray"],"ram":"12GB","storage":"256GB","processor":"Snapdragon 8 Elite","display":"6.9 inch QHD+ 120Hz","camera":"200MP","battery":"5000mAh"}\n```',
+    'gemini',
+    '8806095891234'
+  );
+  assert.ok(parsed);
+  assert.equal(parsed?.brand, 'Samsung');
+  assert.equal(parsed?.model, 'SM-S938B');
+  assert.deepEqual(parsed?.colors, ['Titanium Black', 'Titanium Gray']);
+  assert.equal(parsed?.barcode, '8806095891234');
+
+  const knownEan = lookupScannedFallbackProduct({ code: '8806095891234' });
+  assert.ok(knownEan);
+  assert.equal(knownEan?.brand, 'Samsung');
+  assert.ok(knownEan?.colors.length);
+
+  const modelLookup = lookupScannedFallbackProduct({ modelQuery: 'iPhone 16 Pro Max' });
+  assert.ok(modelLookup);
+  assert.equal(modelLookup?.brand, 'Apple');
 });
 
 test('No user-facing message contains "ضغط مؤقت" or "ضغط على البحث" or "بطء مؤقت"', async () => {

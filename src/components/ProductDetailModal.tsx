@@ -11,12 +11,13 @@ import {
 import type { Language, Product } from '../types/store';
 import { calculateInstallment, formatEGP, getTaxBadgeSummary } from '../utils/storeLogic';
 import { OFFICIAL_LOGO_URL } from '../data/defaultCatalog';
+import { resolveColorHex } from '../utils/productScanner';
 
 interface ProductDetailModalProps {
   product: Product | null;
   lang: Language;
   onClose: () => void;
-  onAddToCart: (product: Product) => void;
+  onAddToCart: (product: Product, selectedColor?: string) => void;
   logoUrl?: string;
 }
 
@@ -28,15 +29,22 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
   logoUrl,
 }) => {
   const [selectedImageIdx, setSelectedImageIdx] = useState(0);
+  const [selectedColor, setSelectedColor] = useState<string>('');
   const [downPct, setDownPct] = useState(20);
   const [months, setMonths] = useState<6 | 12 | 18 | 24>(12);
   const [sharedCopied, setSharedCopied] = useState(false);
+
+  React.useEffect(() => {
+    setSelectedImageIdx(0);
+    setSelectedColor(product?.colors?.[0] || '');
+  }, [product?.id]);
 
   if (!product) return null;
 
   const images = product.images && product.images.length > 0 ? product.images : [];
   const activeImg = images[selectedImageIdx] || images[0];
   const installment = calculateInstallment(product.price, downPct, months);
+  const activeColor = selectedColor || product.colors?.[0];
 
   const handleShare = async () => {
     const text = `${product.name} — ${formatEGP(product.price, 'ar')}\n${product.specs}\n${getTaxBadgeSummary(
@@ -208,7 +216,16 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
               }}
             >
               <p className="font-bold text-sm">{product.specs}</p>
+              {product.description && (
+                <p className="text-xs opacity-80 leading-relaxed">{product.description}</p>
+              )}
               <div className="grid grid-cols-2 gap-2 pt-1">
+                {(product.display || product.screen) && (
+                  <div className="col-span-2">
+                    <span className="opacity-65">{lang === 'ar' ? 'الشاشة: ' : 'Display: '}</span>
+                    <span className="font-bold">{product.display || product.screen}</span>
+                  </div>
+                )}
                 {product.processor && (
                   <div>
                     <span className="opacity-65">{lang === 'ar' ? 'المعالج: ' : 'CPU: '}</span>
@@ -227,6 +244,12 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                     <span className="font-bold font-mono-num">{product.storage}</span>
                   </div>
                 )}
+                {product.camera && (
+                  <div>
+                    <span className="opacity-65">{lang === 'ar' ? 'الكاميرا: ' : 'Camera: '}</span>
+                    <span className="font-bold">{product.camera}</span>
+                  </div>
+                )}
                 {product.battery && (
                   <div>
                     <span className="opacity-65">{lang === 'ar' ? 'البطارية: ' : 'Battery: '}</span>
@@ -235,6 +258,40 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                 )}
               </div>
             </div>
+
+            {/* Interactive Colors Selector */}
+            {product.colors && product.colors.length > 0 && (
+              <div className="space-y-1.5">
+                <p className="text-xs font-extrabold">
+                  {lang === 'ar' ? 'اختر اللون المفضل:' : 'Choose Color:'}{' '}
+                  <span className="text-[#B58900] dark:text-[#FFCC00]">{activeColor}</span>
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {product.colors.map((color) => {
+                    const isSelected = activeColor === color;
+                    return (
+                      <button
+                        key={color}
+                        type="button"
+                        onClick={() => setSelectedColor(color)}
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                          isSelected
+                            ? 'border-[#FFCC00] bg-[#FFCC00]/20 ring-1 ring-[#FFCC00]'
+                            : 'hover:border-[#FFCC00]'
+                        }`}
+                        style={!isSelected ? { borderColor: 'var(--border-hairline)' } : undefined}
+                      >
+                        <span
+                          className="h-3.5 w-3.5 rounded-full border border-black/25"
+                          style={{ backgroundColor: resolveColorHex(color) }}
+                        />
+                        <span>{color}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Part 9: Tax & Installment Months Summary Card */}
             <div
@@ -332,13 +389,17 @@ export const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                onAddToCart(product);
+                onAddToCart(product, activeColor);
                 onClose();
               }}
               className="inline-flex w-full min-h-[48px] items-center justify-center gap-2 rounded-xl bg-[#FFCC00] px-5 py-3 text-sm font-extrabold text-[#111317] shadow-sm transition hover:bg-[#E6B800]"
             >
               <ShoppingCart className="h-4.5 w-4.5" />
-              <span>{lang === 'ar' ? 'أضف للسلة الآن' : 'Add to Cart Now'}</span>
+              <span>
+                {lang === 'ar'
+                  ? `أضف للسلة الآن${activeColor ? ` (${activeColor})` : ''}`
+                  : `Add to Cart${activeColor ? ` (${activeColor})` : ''}`}
+              </span>
             </button>
           </div>
         </div>

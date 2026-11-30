@@ -696,7 +696,7 @@ function processSingleQuestion(
   }
 
   // 3. App-linked Live Cart & Order Tracking Inquiries (scoped strictly to current user's cart or explicit tracking code!)
-  const trackingMatch = input.match(/\b(WG-[A-Z0-9-]{4,16})\b/i);
+  const trackingMatch = input.match(/\b(W[MG]-[A-Z0-9-]{3,16})\b/i);
   if (trackingMatch) {
     const code = trackingMatch[1].toUpperCase();
     const matchedOrder = orders.find((o) => o.trackingCode.toUpperCase() === code);

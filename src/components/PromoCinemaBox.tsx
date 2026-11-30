@@ -12,7 +12,11 @@ export const PromoCinemaBox: React.FC<PromoCinemaBoxProps> = ({ settings, lang }
   const [muted, setMuted] = useState(true);
   const [videoError, setVideoError] = useState(false);
 
-  const hasVideo = Boolean(settings.promoVideoUrl?.trim()) && !videoError;
+  const rawVideoUrl = settings.promoVideoUrl?.trim() || '';
+  const isCrossOriginBlob =
+    rawVideoUrl.startsWith('blob:') &&
+    (typeof window === 'undefined' || !rawVideoUrl.startsWith(`blob:${window.location.origin}`));
+  const hasVideo = Boolean(rawVideoUrl) && !isCrossOriginBlob && !videoError;
 
   return (
     <section

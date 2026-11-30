@@ -36,12 +36,16 @@ export interface Product {
   isDeal?: boolean;
   isFeatured?: boolean;
   specs: string;
+  model?: string;
+  description?: string;
+  display?: string;
   screen?: string;
   ram?: string;
   storage?: string;
   processor?: string;
   camera?: string;
   battery?: string;
+  colors?: string[];
   batteryHealth?: number; // for used / kasr-zero iPhones/phones
   supports5G?: boolean;
   hasNFC?: boolean;
@@ -99,9 +103,13 @@ export interface StoreSettings {
 
 export type OrderStatus = 'new' | 'shipped' | 'delivered' | 'cancelled';
 
+export type DeliveryMethod = 'delivery' | 'pickup';
+export type PaymentMethod = 'cod' | 'instapay' | 'vodafone-cash' | 'installment';
+
 export interface CartItem {
   product: Product;
   quantity: number;
+  selectedColor?: string;
 }
 
 export interface OrderItemSummary {
@@ -109,6 +117,7 @@ export interface OrderItemSummary {
   name: string;
   price: number;
   quantity: number;
+  selectedColor?: string;
 }
 
 export interface Order {
@@ -118,6 +127,8 @@ export interface Order {
   governorate: string;
   address: string;
   phone: string;
+  deliveryMethod?: DeliveryMethod;
+  paymentMethod?: PaymentMethod;
   notes?: string;
   items: OrderItemSummary[];
   total: number;

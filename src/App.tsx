@@ -81,7 +81,7 @@ interface UserPrefs {
   accentColor?: AccentColor;
   wallpaperId: string;
   wishlistIds: string[];
-  cart: Array<{ productId: string; quantity: number }>;
+  cart: Array<{ productId: string; quantity: number; selectedColor?: string }>;
   notifications: UserNotification[];
 }
 
@@ -176,9 +176,11 @@ export default function App() {
   const [cartItems, setCartItems] = useState<CartItem[]>(() => {
     const map = new Map(products.map((p) => [p.id, p]));
     return (initialPrefs.cart || [])
-      .map((c) => {
+      .map((c): CartItem | null => {
         const prod = map.get(c.productId);
-        return prod ? { product: prod, quantity: c.quantity } : null;
+        return prod
+          ? { product: prod, quantity: c.quantity, ...(c.selectedColor ? { selectedColor: c.selectedColor } : {}) }
+          : null;
       })
       .filter((x): x is CartItem => x !== null);
   });
@@ -356,7 +358,11 @@ export default function App() {
         accentColor,
         wallpaperId: selectedWallpaperId,
         wishlistIds,
-        cart: cartItems.map((c) => ({ productId: c.product.id, quantity: c.quantity })),
+        cart: cartItems.map((c) => ({
+          productId: c.product.id,
+          quantity: c.quantity,
+          ...(c.selectedColor ? { selectedColor: c.selectedColor } : {}),
+        })),
         notifications,
       };
       localStorage.setItem(USER_PREFS_KEY, JSON.stringify(payload));
@@ -607,30 +613,60 @@ export default function App() {
     }
   };
 
-  const handleAddToCart = (product: Product) => {
+  const handleAddToCart = (product: Product, selectedColor?: string) => {
+    const normalizedColor = selectedColor || product.colors?.[0];
     setCartItems((prev) => {
-      const existing = prev.find((i) => i.product.id === product.id);
+      const existing = prev.find(
+        (i) => i.product.id === product.id && (i.selectedColor || '') === (normalizedColor || '')
+      );
       if (existing) {
         return prev.map((i) =>
-          i.product.id === product.id ? { ...i, quantity: i.quantity + 1 } : i
+          i.product.id === product.id && (i.selectedColor || '') === (normalizedColor || '')
+            ? { ...i, quantity: i.quantity + 1 }
+            : i
         );
       }
-      return [...prev, { product, quantity: 1 }];
+      return [...prev, { product, quantity: 1, selectedColor: normalizedColor }];
     });
   };
 
-  const handleUpdateCartQty = (productId: string, delta: number) => {
+  const handleUpdateCartQty = (productId: string, delta: number, selectedColor?: string) => {
     setCartItems((prev) =>
       prev
         .map((i) =>
-          i.product.id === productId ? { ...i, quantity: i.quantity + delta } : i
+          i.product.id === productId &&
+          (selectedColor === undefined || (i.selectedColor || '') === (selectedColor || ''))
+            ? { ...i, quantity: i.quantity + delta }
+            : i
         )
         .filter((i) => i.quantity > 0)
     );
   };
 
-  const handleRemoveCartItem = (productId: string) => {
-    setCartItems((prev) => prev.filter((i) => i.product.id !== productId));
+  const handleUpdateCartColor = (
+    productId: string,
+    currentColor: string | undefined,
+    nextColor: string
+  ) => {
+    setCartItems((prev) =>
+      prev.map((i) =>
+        i.product.id === productId && (i.selectedColor || '') === (currentColor || '')
+          ? { ...i, selectedColor: nextColor }
+          : i
+      )
+    );
+  };
+
+  const handleRemoveCartItem = (productId: string, selectedColor?: string) => {
+    setCartItems((prev) =>
+      prev.filter(
+        (i) =>
+          !(
+            i.product.id === productId &&
+            (selectedColor === undefined || (i.selectedColor || '') === (selectedColor || ''))
+          )
+      )
+    );
   };
 
   const handleToggleWishlist = (id: string) => {
@@ -948,6 +984,7 @@ export default function App() {
             activeHub={activeHub}
             onSelectHub={handleSelectHub}
             cartCount={totalCartCount}
+            newOrdersCount={orders.filter((o) => o.status === 'new').length}
             lang={lang}
           />
 
@@ -1109,6 +1146,7 @@ export default function App() {
         lang={lang}
         settings={settings}
         onUpdateQty={handleUpdateCartQty}
+        onUpdateColor={handleUpdateCartColor}
         onRemoveItem={handleRemoveCartItem}
         onOrderCreated={handleOrderCreated}
         onClearCart={() => setCartItems([])}

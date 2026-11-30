@@ -16,7 +16,7 @@ interface ProductGridProps {
   compareIds: string[];
   onToggleWishlist: (id: string) => void;
   onToggleCompare: (product: Product) => void;
-  onAddToCart: (product: Product) => void;
+  onAddToCart: (product: Product, selectedColor?: string) => void;
   onOpenDetail: (product: Product) => void;
   logoUrl?: string;
 }

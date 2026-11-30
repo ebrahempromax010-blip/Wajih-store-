@@ -2,9 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DEFAULT_PRODUCTS } from '../data/defaultCatalog';
 import {
+  buildOrderFromCheckout,
   calculateInstallment,
   filterProducts,
   formatWhatsAppOrderMessage,
+  generateTrackingCode,
   mergeCatalogWithDefaults,
   removeProductCleanly,
   resolveEffectiveTheme,
@@ -43,10 +45,13 @@ test('clean deletion prevents deleted default items from returning on cloud merg
   assert.equal(restored.deletedDefaultIds.includes(targetId), false);
 });
 
-test('filterProducts filters by brand, tax status, newest, and price-desc sorting', () => {
+test('filterProducts filters by brand, colors, tax status, newest, and price-desc sorting', () => {
   const s25Results = filterProducts(DEFAULT_PRODUCTS, [], { searchQuery: 'S25 Ultra' });
   assert.ok(s25Results.length >= 2);
   assert.equal(s25Results[0].price, 64200);
+
+  const colorResults = filterProducts(DEFAULT_PRODUCTS, [], { searchQuery: 'Desert Titanium' });
+  assert.ok(colorResults.some((p) => p.id === 'app-16-pro-max'));
 
   const priceDesc = filterProducts(DEFAULT_PRODUCTS, [], { sortBy: 'price-desc' });
   assert.ok(priceDesc[0].price >= priceDesc[1].price);
@@ -74,19 +79,46 @@ test('calculateInstallment computes accurate monthly payments', () => {
   assert.equal(res.monthlyPayment, 4800);
 });
 
-test('formatWhatsAppOrderMessage includes customer, tracking code, and total', () => {
+test('generateTrackingCode produces WM-XXXX and buildOrderFromCheckout preserves colors, deliveryMethod, and paymentMethod', () => {
+  const code = generateTrackingCode();
+  assert.match(code, /^WM-\d{4}$/);
+
+  const order = buildOrderFromCheckout(
+    [{ product: DEFAULT_PRODUCTS[0], quantity: 2, selectedColor: 'Titanium Silverblue' }],
+    {
+      customerName: 'كريم محمد',
+      governorate: '',
+      address: '',
+      phone: '01098765432',
+      deliveryMethod: 'pickup',
+      paymentMethod: 'instapay',
+      notes: 'استلام العصر',
+    }
+  );
+  assert.match(order.trackingCode, /^WM-\d{4}$/);
+  assert.equal(order.deliveryMethod, 'pickup');
+  assert.equal(order.paymentMethod, 'instapay');
+  assert.equal(order.governorate, 'استلام من الفرع');
+  assert.equal(order.items[0].selectedColor, 'Titanium Silverblue');
+  assert.equal(order.total, DEFAULT_PRODUCTS[0].price * 2);
+});
+
+test('formatWhatsAppOrderMessage includes customer, color, tracking code, and total', () => {
   const msg = formatWhatsAppOrderMessage(
-    [{ product: DEFAULT_PRODUCTS[0], quantity: 1 }],
+    [{ product: DEFAULT_PRODUCTS[0], quantity: 1, selectedColor: 'Titanium Black' }],
     {
       customerName: 'أحمد محمود',
       governorate: 'القاهرة',
       address: 'مدينة نصر',
       phone: '01012345678',
+      deliveryMethod: 'delivery',
+      paymentMethod: 'cod',
     },
     64200,
-    'WG-123456'
+    'WM-4821'
   );
-  assert.ok(msg.includes('WG-123456'));
+  assert.ok(msg.includes('WM-4821'));
+  assert.ok(msg.includes('Titanium Black'));
   assert.ok(msg.includes('أحمد محمود'));
   assert.ok(msg.includes('64,200'));
 });

@@ -10,6 +10,7 @@ import {
   Package,
   Phone,
   Plus,
+  QrCode,
   Radio,
   RefreshCw,
   RotateCcw,
@@ -40,9 +41,15 @@ import type {
   KnowledgeReviewStatus,
   ModuleHealthInfo,
 } from '../types/givy';
-import { formatEGP } from '../utils/storeLogic';
+import { formatEGP, getDeliveryMethodLabel, getPaymentMethodLabel } from '../utils/storeLogic';
 import { OFFICIAL_LOGO_URL } from '../data/defaultCatalog';
 import { DEFAULT_AI_KNOWLEDGE_BASE } from '../data/aiKnowledgeBase';
+import {
+  PRESET_PRODUCT_COLORS,
+  resolveColorHex,
+  type ScannedProductResult,
+} from '../utils/productScanner';
+import { BarcodeScannerModal } from './BarcodeScannerModal';
 
 interface AdminPanelProps {
   isOpen: boolean;
@@ -159,12 +166,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   // Product editor state
   const [editingProductId, setEditingProductId] = useState<string | null>(null);
   const [pName, setPName] = useState('');
+  const [pModel, setPModel] = useState('');
   const [pBrand, setPBrand] = useState<Product['brand']>('Samsung');
   const [pCategory, setPCategory] = useState<Product['category']>('Samsung');
   const [pCondition, setPCondition] = useState<ProductCondition>('new');
   const [pPrice, setPPrice] = useState('');
   const [pOrigPrice, setPOrigPrice] = useState('');
   const [pSpecs, setPSpecs] = useState('');
+  const [pDisplay, setPDisplay] = useState('');
+  const [pProcessor, setPProcessor] = useState('');
+  const [pRam, setPRam] = useState('');
+  const [pStorage, setPStorage] = useState('');
+  const [pCamera, setPCamera] = useState('');
+  const [pBattery, setPBattery] = useState('');
+  const [pDescription, setPDescription] = useState('');
+  const [pColors, setPColors] = useState<string[]>([]);
+  const [customColorInput, setCustomColorInput] = useState('');
   const [pBatteryHealth, setPBatteryHealth] = useState('');
   const [pImages, setPImages] = useState<string[]>([]);
   const [pVideoUrl, setPVideoUrl] = useState('');
@@ -173,6 +190,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [pTaxMonths, setPTaxMonths] = useState('');
   const [pTaxNotes, setPTaxNotes] = useState('');
   const [productSearch, setProductSearch] = useState('');
+  const [scannerOpen, setScannerOpen] = useState(false);
+  const [scanAutoFillBanner, setScanAutoFillBanner] = useState('');
 
   // News draft
   const [nBrand, setNBrand] = useState('Samsung');
@@ -233,12 +252,22 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const resetProductForm = () => {
     setEditingProductId(null);
     setPName('');
+    setPModel('');
     setPBrand('Samsung');
     setPCategory('Samsung');
     setPCondition('new');
     setPPrice('');
     setPOrigPrice('');
     setPSpecs('');
+    setPDisplay('');
+    setPProcessor('');
+    setPRam('');
+    setPStorage('');
+    setPCamera('');
+    setPBattery('');
+    setPDescription('');
+    setPColors([]);
+    setCustomColorInput('');
     setPBatteryHealth('');
     setPImages([]);
     setPVideoUrl('');
@@ -246,17 +275,27 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setPTaxAmount('');
     setPTaxMonths('');
     setPTaxNotes('');
+    setScanAutoFillBanner('');
   };
 
   const startEditProduct = (p: Product) => {
     setEditingProductId(p.id);
     setPName(p.name);
+    setPModel(p.model || '');
     setPBrand(p.brand);
     setPCategory(p.category);
     setPCondition(p.condition);
     setPPrice(String(p.price));
     setPOrigPrice(p.originalPrice ? String(p.originalPrice) : '');
     setPSpecs(p.specs);
+    setPDisplay(p.display || p.screen || '');
+    setPProcessor(p.processor || '');
+    setPRam(p.ram || '');
+    setPStorage(p.storage || '');
+    setPCamera(p.camera || '');
+    setPBattery(p.battery || '');
+    setPDescription(p.description || '');
+    setPColors(p.colors || []);
     setPBatteryHealth(p.batteryHealth ? String(p.batteryHealth) : '');
     setPImages(p.images || []);
     setPVideoUrl(p.videoUrl || '');
@@ -264,6 +303,38 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setPTaxAmount(p.taxAmount || '');
     setPTaxMonths(p.taxInstallmentMonths || '');
     setPTaxNotes(p.taxNotes || '');
+    setScanAutoFillBanner('');
+  };
+
+  const toggleProductColor = (color: string) => {
+    setPColors((prev) =>
+      prev.includes(color) ? prev.filter((c) => c !== color) : [...prev, color]
+    );
+  };
+
+  const handleProductScanned = (scanned: ScannedProductResult) => {
+    setPName(scanned.name);
+    setPBrand(scanned.brand);
+    setPCategory(scanned.category);
+    setPCondition(scanned.condition);
+    setPModel(scanned.model || '');
+    setPDisplay(scanned.display || '');
+    setPProcessor(scanned.processor || '');
+    setPRam(scanned.ram || '');
+    setPStorage(scanned.storage || '');
+    setPCamera(scanned.camera || '');
+    setPBattery(scanned.battery || '');
+    setPDescription(scanned.description || '');
+    setPSpecs(scanned.specs || '');
+    setPColors(scanned.colors || []);
+    if (scanned.imageUrl) {
+      setPImages([scanned.imageUrl]);
+    }
+    setScanAutoFillBanner(
+      lang === 'ar'
+        ? `تم تعبئة بيانات "${scanned.name}" وألوانه ومواصفاته تلقائياً ✓ — حدد السعر واضغط إضافة المنتج.`
+        : `Auto-filled "${scanned.name}" specs & colors ✓ — review price and click Save.`
+    );
   };
 
   const handleProductSubmit = async (e: React.FormEvent) => {
@@ -272,17 +343,33 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     const priceNum = Number(pPrice);
     const origNum = pOrigPrice.trim() ? Number(pOrigPrice) : undefined;
     const battNum = pBatteryHealth.trim() ? Number(pBatteryHealth) : undefined;
+    const combinedSpecs =
+      pSpecs.trim() ||
+      [pRam && pStorage ? `${pRam}/${pStorage}` : pStorage || pRam, pProcessor, pDisplay, pCamera, pBattery]
+        .filter(Boolean)
+        .join(' - ') ||
+      'مواصفات قياسية';
 
     const nextProduct: Product = {
       id: editingProductId || `custom-${Date.now()}`,
       name: pName.trim(),
+      model: pModel.trim() || undefined,
       brand: pBrand,
       category: pCategory,
       condition: pCondition,
       price: isNaN(priceNum) ? 0 : priceNum,
       originalPrice: origNum && !isNaN(origNum) ? origNum : undefined,
       isDeal: Boolean(origNum && origNum > priceNum),
-      specs: pSpecs.trim() || 'مواصفات قياسية',
+      specs: combinedSpecs,
+      display: pDisplay.trim() || undefined,
+      screen: pDisplay.trim() || undefined,
+      processor: pProcessor.trim() || undefined,
+      ram: pRam.trim() || undefined,
+      storage: pStorage.trim() || undefined,
+      camera: pCamera.trim() || undefined,
+      battery: pBattery.trim() || undefined,
+      description: pDescription.trim() || undefined,
+      colors: pColors.length > 0 ? pColors : undefined,
       batteryHealth: battNum && !isNaN(battNum) ? battNum : undefined,
       images: pImages,
       videoUrl: pVideoUrl.trim() || undefined,
@@ -420,27 +507,42 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             >
               {(
                 [
-                  { k: 'identity', ar: 'الهوية والفيديو الإعلاني', icon: <Film className="h-4 w-4" /> },
-                  { k: 'products', ar: `المنتجات والضريبة (${products.length})`, icon: <Package className="h-4 w-4" /> },
-                  { k: 'news', ar: 'أخبار الشركات', icon: <Radio className="h-4 w-4" /> },
-                  { k: 'contacts', ar: 'الأرقام والمواعيد', icon: <Phone className="h-4 w-4" /> },
-                  { k: 'orders', ar: `الطلبات (${orders.length})`, icon: <ShoppingBag className="h-4 w-4" /> },
-                  { k: 'reports', ar: `البلاغات (${userReports.filter((r) => r.status === 'open').length})`, icon: <AlertTriangle className="h-4 w-4" /> },
-                  { k: 'ai-kb', ar: `الذكاء والسحابة (${aiKnowledgeBase.length} + 10.5k)`, icon: <Bot className="h-4 w-4" /> },
-                  { k: 'health', ar: 'الصحة والاسترداد', icon: <RefreshCw className="h-4 w-4" /> },
-                  { k: 'security', ar: 'الأمان (PIN)', icon: <Lock className="h-4 w-4" /> },
+                  { k: 'identity', ar: 'الهوية والفيديو الإعلاني', icon: <Film className="h-4 w-4" />, redBadge: 0 },
+                  { k: 'products', ar: `المنتجات والضريبة (${products.length})`, icon: <Package className="h-4 w-4" />, redBadge: 0 },
+                  { k: 'news', ar: 'أخبار الشركات', icon: <Radio className="h-4 w-4" />, redBadge: 0 },
+                  { k: 'contacts', ar: 'الأرقام والمواعيد', icon: <Phone className="h-4 w-4" />, redBadge: 0 },
+                  {
+                    k: 'orders',
+                    ar: `الطلبات (${orders.length})`,
+                    icon: <ShoppingBag className="h-4 w-4" />,
+                    redBadge: orders.filter((o) => o.status === 'new').length,
+                  },
+                  {
+                    k: 'reports',
+                    ar: `البلاغات (${userReports.filter((r) => r.status === 'open').length})`,
+                    icon: <AlertTriangle className="h-4 w-4" />,
+                    redBadge: userReports.filter((r) => r.status === 'open').length,
+                  },
+                  { k: 'ai-kb', ar: `الذكاء والسحابة (${aiKnowledgeBase.length} + 10.5k)`, icon: <Bot className="h-4 w-4" />, redBadge: 0 },
+                  { k: 'health', ar: 'الصحة والاسترداد', icon: <RefreshCw className="h-4 w-4" />, redBadge: 0 },
+                  { k: 'security', ar: 'الأمان (PIN)', icon: <Lock className="h-4 w-4" />, redBadge: 0 },
                 ] as const
               ).map((tab) => (
                 <button
                   key={tab.k}
                   type="button"
                   onClick={() => setActiveTab(tab.k)}
-                  className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
+                  className={`relative inline-flex min-h-[38px] items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-bold whitespace-nowrap shrink-0 ${
                     activeTab === tab.k ? 'bg-[#FFCC00] text-[#111317]' : 'hover:bg-black/5'
                   }`}
                 >
                   {tab.icon}
                   <span>{tab.ar}</span>
+                  {tab.redBadge > 0 && (
+                    <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-red-600 px-1 text-[10px] font-extrabold text-white font-mono-num">
+                      {tab.redBadge}
+                    </span>
+                  )}
                 </button>
               ))}
             </div>
@@ -592,28 +694,44 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     className="rounded-2xl border p-4 space-y-3"
                     style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface-muted)' }}
                   >
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-sm font-extrabold">
                         {editingProductId ? 'تعديل المنتج' : 'إضافة منتج جديد للكتالوج'}
                       </h3>
-                      {editingProductId && (
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={resetProductForm}
-                          className="text-xs font-bold underline"
+                          onClick={() => setScannerOpen(true)}
+                          className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-[#111317] px-3.5 py-1.5 text-xs font-extrabold text-[#FFCC00] ring-1 ring-[#FFCC00]/60 transition hover:bg-black whitespace-nowrap shrink-0"
                         >
-                          إلغاء التعديل
+                          <QrCode className="h-4 w-4" />
+                          <span>مسح كود العلبة لتعبئة المنتج تلقائياً (QR / Barcode)</span>
                         </button>
-                      )}
+                        {editingProductId && (
+                          <button
+                            type="button"
+                            onClick={resetProductForm}
+                            className="text-xs font-bold underline"
+                          >
+                            إلغاء التعديل
+                          </button>
+                        )}
+                      </div>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    {scanAutoFillBanner && (
+                      <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs font-extrabold text-emerald-700 dark:text-emerald-300">
+                        {scanAutoFillBanner}
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
                       <input
                         required
                         value={pName}
                         onChange={(e) => setPName(e.target.value)}
                         placeholder="اسم الجهاز / المنتج *"
-                        className="h-10 rounded-xl border px-3 text-sm"
+                        className="h-10 sm:col-span-2 rounded-xl border px-3 text-sm"
                         style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
                       />
                       <select
@@ -660,7 +778,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </select>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
                       <input
                         required
                         type="number"
@@ -679,6 +797,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
                       />
                       <input
+                        value={pModel}
+                        onChange={(e) => setPModel(e.target.value)}
+                        placeholder="الموديل (مثال: SM-S938B)"
+                        className="h-10 rounded-xl border px-3 text-sm font-mono-num"
+                        style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                      />
+                      <input
                         type="number"
                         value={pBatteryHealth}
                         onChange={(e) => setPBatteryHealth(e.target.value)}
@@ -688,13 +813,147 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       />
                     </div>
 
-                    <input
-                      value={pSpecs}
-                      onChange={(e) => setPSpecs(e.target.value)}
-                      placeholder="المواصفات الكاملة (الشاشة، الرام، المساحة، الكاميرا، البطارية)"
-                      className="h-10 w-full rounded-xl border px-3 text-sm"
+                    {/* Structured Specs Grid */}
+                    <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                      <input
+                        value={pDisplay}
+                        onChange={(e) => setPDisplay(e.target.value)}
+                        placeholder="الشاشة (Display)"
+                        className="h-9 rounded-xl border px-3 text-xs"
+                        style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                      />
+                      <input
+                        value={pProcessor}
+                        onChange={(e) => setPProcessor(e.target.value)}
+                        placeholder="المعالج (Processor)"
+                        className="h-9 rounded-xl border px-3 text-xs"
+                        style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                      />
+                      <input
+                        value={pRam}
+                        onChange={(e) => setPRam(e.target.value)}
+                        placeholder="الرام (مثال: 12GB)"
+                        className="h-9 rounded-xl border px-3 text-xs font-mono-num"
+                        style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                      />
+                      <input
+                        value={pStorage}
+                        onChange={(e) => setPStorage(e.target.value)}
+                        placeholder="المساحة (مثال: 256GB)"
+                        className="h-9 rounded-xl border px-3 text-xs font-mono-num"
+                        style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                      />
+                      <input
+                        value={pCamera}
+                        onChange={(e) => setPCamera(e.target.value)}
+                        placeholder="الكاميرا (Camera)"
+                        className="h-9 rounded-xl border px-3 text-xs"
+                        style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                      />
+                      <input
+                        value={pBattery}
+                        onChange={(e) => setPBattery(e.target.value)}
+                        placeholder="البطارية والشحن (Battery)"
+                        className="h-9 rounded-xl border px-3 text-xs"
+                        style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                      <input
+                        value={pSpecs}
+                        onChange={(e) => setPSpecs(e.target.value)}
+                        placeholder="ملخص المواصفات في سطر واحد"
+                        className="h-10 rounded-xl border px-3 text-sm"
+                        style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                      />
+                      <input
+                        value={pDescription}
+                        onChange={(e) => setPDescription(e.target.value)}
+                        placeholder="وصف تسويقي إضافي للعميل (اختياري)"
+                        className="h-10 rounded-xl border px-3 text-sm"
+                        style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+                      />
+                    </div>
+
+                    {/* Colors Multi-Selector & Swatch Tag Input */}
+                    <div
+                      className="rounded-xl border p-3 space-y-2.5"
                       style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
-                    />
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold">
+                          الألوان المتاحة للمنتج ({pColors.length}):
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            value={customColorInput}
+                            onChange={(e) => setCustomColorInput(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && customColorInput.trim()) {
+                                e.preventDefault();
+                                const nextC = customColorInput.trim();
+                                if (!pColors.includes(nextC)) setPColors([...pColors, nextC]);
+                                setCustomColorInput('');
+                              }
+                            }}
+                            placeholder="أضف لوناً مخصصاً (مثال: أخضر زمردي)"
+                            className="h-8 rounded-lg border px-2.5 text-xs"
+                            style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface-muted)' }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextC = customColorInput.trim();
+                              if (!nextC) return;
+                              if (!pColors.includes(nextC)) setPColors([...pColors, nextC]);
+                              setCustomColorInput('');
+                            }}
+                            className="h-8 rounded-lg bg-[#111317] px-2.5 text-[11px] font-extrabold text-[#FFCC00]"
+                          >
+                            إضافة
+                          </button>
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {PRESET_PRODUCT_COLORS.map((c) => {
+                          const selected = pColors.includes(c.label);
+                          return (
+                            <button
+                              key={c.label}
+                              type="button"
+                              onClick={() => toggleProductColor(c.label)}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition ${
+                                selected ? 'border-[#FFCC00] bg-[#FFCC00]/20 ring-1 ring-[#FFCC00]' : 'opacity-80 hover:opacity-100'
+                              }`}
+                              style={!selected ? { borderColor: 'var(--border-hairline)' } : undefined}
+                            >
+                              <span
+                                className="h-3 w-3 rounded-full border border-black/20"
+                                style={{ backgroundColor: c.hex }}
+                              />
+                              <span>{c.label}</span>
+                            </button>
+                          );
+                        })}
+                        {pColors
+                          .filter((c) => !PRESET_PRODUCT_COLORS.some((pc) => pc.label === c))
+                          .map((customCol) => (
+                            <button
+                              key={customCol}
+                              type="button"
+                              onClick={() => toggleProductColor(customCol)}
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-[#FFCC00] bg-[#FFCC00]/20 px-2.5 py-1 text-[11px] font-extrabold"
+                            >
+                              <span
+                                className="h-3 w-3 rounded-full border border-black/20"
+                                style={{ backgroundColor: resolveColorHex(customCol) }}
+                              />
+                              <span>{customCol} ×</span>
+                            </button>
+                          ))}
+                      </div>
+                    </div>
 
                     {/* Part 9: Tax & Installment Months Fields */}
                     <div
@@ -1119,23 +1378,32 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface-muted)' }}
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-extrabold font-mono-num text-[#B58900] dark:text-[#FFCC00]">
-                            {o.trackingCode} — {o.customerName}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-extrabold font-mono-num text-[#B58900] dark:text-[#FFCC00]">
+                              {o.trackingCode} — {o.customerName}
+                            </span>
+                            {o.status === 'new' && (
+                              <span className="rounded-md bg-red-600 px-2 py-0.5 text-[10px] font-extrabold text-white">
+                                جديد · قيد المراجعة
+                              </span>
+                            )}
+                          </div>
                           <span className="font-extrabold font-mono-num">{formatEGP(o.total, 'ar')}</span>
                         </div>
                         <p className="opacity-85">
-                          {o.governorate} · {o.address} · هاتف: <span className="font-mono-num">{o.phone}</span>
+                          {getDeliveryMethodLabel(o.deliveryMethod, 'ar')} · {getPaymentMethodLabel(o.paymentMethod, 'ar')} · {o.governorate} · {o.address} · هاتف: <span className="font-mono-num">{o.phone}</span>
                         </p>
                         <p className="font-bold">
-                          {o.items.map((i) => `${i.name} (×${i.quantity})`).join('، ')}
+                          {o.items
+                            .map((i) => `${i.name}${i.selectedColor ? ` (${i.selectedColor})` : ''} (×${i.quantity})`)
+                            .join('، ')}
                         </p>
                         {o.notes && <p className="opacity-75">ملاحظات: {o.notes}</p>}
 
                         <div className="flex flex-wrap gap-1.5 pt-1">
                           {(
                             [
-                              { s: 'new', label: 'طلب جديد' },
+                              { s: 'new', label: 'قيد المراجعة' },
                               { s: 'shipped', label: 'تم شحن الطلب' },
                               { s: 'delivered', label: 'تم التوصيل والاستلام' },
                               { s: 'cancelled', label: 'ملغي' },
@@ -1714,6 +1982,13 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
           </>
         )}
       </div>
+
+      <BarcodeScannerModal
+        isOpen={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        lang={lang}
+        onProductScanned={handleProductScanned}
+      />
     </div>
   );
 };

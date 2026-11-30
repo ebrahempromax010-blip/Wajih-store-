@@ -648,13 +648,13 @@ export const SmartToolsModal: React.FC<SmartToolsModalProps> = ({
             <div className="space-y-4 max-w-2xl mx-auto">
               <div>
                 <label className="block text-xs font-bold mb-1.5">
-                  {lang === 'ar' ? 'ابحث برقم الهاتف أو كود التتبع (WG-...)' : 'Search by Phone or Tracking Code'}
+                  {lang === 'ar' ? 'ابحث برقم الهاتف أو كود التتبع (WM-... / WG-...)' : 'Search by Phone or Tracking Code (WM-...)'}
                 </label>
                 <input
                   type="text"
                   value={trackQuery}
                   onChange={(e) => setTrackQuery(e.target.value)}
-                  placeholder="010xxxxxxxx / WG-123456"
+                  placeholder="010xxxxxxxx / WM-4829"
                   className="h-11 w-full rounded-xl border px-3 text-sm font-mono-num"
                   style={{
                     borderColor: 'var(--border-hairline)',

@@ -146,6 +146,7 @@ export const DEFAULT_PRODUCTS: Product[] = [
     taxAmount: '0 جنيه',
     taxInstallmentMonths: 'خالص الضريبة الرسمية',
     taxNotes: 'ضمان الوكيل الرسمي في مصر',
+    colors: ['Titanium Black', 'Titanium Gray', 'Titanium Silverblue', 'Titanium Whitesilver'],
     isDefault: true,
   },
   {
@@ -171,6 +172,7 @@ export const DEFAULT_PRODUCTS: Product[] = [
     hasTax: false,
     taxAmount: '0 جنيه',
     taxInstallmentMonths: 'خالص الضريبة',
+    colors: ['Titanium Black', 'Titanium Gray', 'Titanium Silverblue'],
     isDefault: true,
   },
   {
@@ -290,6 +292,7 @@ export const DEFAULT_PRODUCTS: Product[] = [
     hasTax: false,
     taxAmount: '0 جنيه',
     taxInstallmentMonths: 'خالص الضريبة',
+    colors: ['Titanium Black', 'Titanium Gray', 'Titanium Violet', 'Titanium Yellow'],
     isDefault: true,
   },
   {
@@ -338,6 +341,7 @@ export const DEFAULT_PRODUCTS: Product[] = [
     hasTax: false,
     taxAmount: '0 جنيه',
     taxInstallmentMonths: 'خالص الضريبة',
+    colors: ['Awesome Graphite', 'Awesome Lightgray', 'Awesome Olive', 'Awesome Pink'],
     isDefault: true,
   },
   {
@@ -505,6 +509,7 @@ export const DEFAULT_PRODUCTS: Product[] = [
     taxAmount: '0 جنيه',
     taxInstallmentMonths: 'خالص الضريبة الرسمية',
     taxNotes: 'نسخة رسمية مفعلة وخالصة الرسوم على منظومة تليفوني',
+    colors: ['Natural Titanium', 'Desert Titanium', 'Black Titanium', 'White Titanium'],
     isDefault: true,
   },
   {
@@ -529,6 +534,7 @@ export const DEFAULT_PRODUCTS: Product[] = [
     hasTax: false,
     taxAmount: '0 جنيه',
     taxInstallmentMonths: 'خالص الضريبة الرسمية',
+    colors: ['Natural Titanium', 'Desert Titanium', 'Black Titanium', 'White Titanium'],
     isDefault: true,
   },
   {
@@ -578,6 +584,7 @@ export const DEFAULT_PRODUCTS: Product[] = [
     hasTax: false,
     taxAmount: '0 جنيه',
     taxInstallmentMonths: 'خالص الضريبة',
+    colors: ['Desert Titanium', 'Natural Titanium', 'Black Titanium', 'White Titanium'],
     isDefault: true,
   },
   {
@@ -647,6 +654,7 @@ export const DEFAULT_PRODUCTS: Product[] = [
     hasTax: false,
     taxAmount: '0 جنيه',
     taxInstallmentMonths: 'خالص الضريبة',
+    colors: ['Ultramarine', 'Teal', 'Pink', 'White', 'Black'],
     isDefault: true,
   },
   {

@@ -1,9 +1,11 @@
 import type {
   BrandCategory,
   CartItem,
+  DeliveryMethod,
   EffectiveTheme,
   Language,
   Order,
+  PaymentMethod,
   Product,
   SortByOption,
   ThemeMode,
@@ -55,7 +57,11 @@ export function mergeCatalogWithDefaults(
     if (deletedSet.has(dp.id)) continue;
     const override = cloudById.get(dp.id);
     if (override) {
-      merged.push(override);
+      merged.push({
+        ...dp,
+        ...override,
+        colors: override.colors && override.colors.length > 0 ? override.colors : dp.colors,
+      });
       cloudById.delete(dp.id);
     } else {
       merged.push(dp);
@@ -152,12 +158,16 @@ export function filterProducts(
         p.name,
         p.nameEn || '',
         p.brand,
+        p.model || '',
         p.category,
         p.specs,
+        p.description || '',
+        p.display || p.screen || '',
         p.processor || '',
         p.ram || '',
         p.storage || '',
         p.camera || '',
+        (p.colors || []).join(' '),
         p.taxAmount || '',
         p.taxInstallmentMonths || '',
       ]
@@ -246,8 +256,28 @@ export function formatEGP(amount: number, lang: Language = 'ar'): string {
 }
 
 export function generateTrackingCode(): string {
-  const num = Math.floor(100000 + Math.random() * 900000);
-  return `WG-${num}`;
+  const num = Math.floor(1000 + Math.random() * 9000);
+  return `WM-${num}`;
+}
+
+export function getDeliveryMethodLabel(method: DeliveryMethod | undefined, lang: Language = 'ar'): string {
+  if (method === 'pickup') {
+    return lang === 'ar' ? 'استلام من الفرع' : 'Store Pickup';
+  }
+  return lang === 'ar' ? 'توصيل للمحافظات' : 'Governorate Delivery';
+}
+
+export function getPaymentMethodLabel(method: PaymentMethod | undefined, lang: Language = 'ar'): string {
+  switch (method) {
+    case 'instapay':
+      return lang === 'ar' ? 'إنستاباي (InstaPay)' : 'InstaPay';
+    case 'vodafone-cash':
+      return lang === 'ar' ? 'فودافون كاش (Vodafone Cash)' : 'Vodafone Cash';
+    case 'installment':
+      return lang === 'ar' ? 'تقسيط (Installment)' : 'Installment';
+    default:
+      return lang === 'ar' ? 'الدفع عند الاستلام (كاش)' : 'Cash on Delivery';
+  }
 }
 
 export function formatWhatsAppOrderMessage(
@@ -257,6 +287,8 @@ export function formatWhatsAppOrderMessage(
     governorate: string;
     address: string;
     phone: string;
+    deliveryMethod?: DeliveryMethod;
+    paymentMethod?: PaymentMethod;
     notes?: string;
   },
   total: number,
@@ -264,23 +296,25 @@ export function formatWhatsAppOrderMessage(
 ): string {
   const lines = [
     `*طلب جديد - وجيه ستور (وجيه لخدمات المحمول)*`,
-    `رقم التتبع: ${trackingCode}`,
+    `رقم الطلب / التتبع: ${trackingCode}`,
     `--------------------------------`,
     `*بيانات العميل:*`,
     `الاسم: ${customer.customerName}`,
-    `المحافظة / المنطقة: ${customer.governorate}`,
-    `العنوان التفصيلي: ${customer.address}`,
+    `طريقة الاستلام: ${getDeliveryMethodLabel(customer.deliveryMethod, 'ar')}`,
+    `طريقة الدفع: ${getPaymentMethodLabel(customer.paymentMethod, 'ar')}`,
+    customer.deliveryMethod !== 'pickup' ? `المحافظة / المنطقة: ${customer.governorate}` : null,
+    customer.deliveryMethod !== 'pickup' ? `العنوان التفصيلي: ${customer.address}` : null,
     `رقم الهاتف: ${customer.phone}`,
     customer.notes ? `ملاحظات: ${customer.notes}` : null,
     `--------------------------------`,
     `*المنتجات المطلوبة:*`,
-    ...items.map(
-      (item, idx) =>
-        `${idx + 1}. ${item.product.name} (الكمية: ${item.quantity}) — ${formatEGP(
-          item.product.price * item.quantity,
-          'ar'
-        )}`
-    ),
+    ...items.map((item, idx) => {
+      const colorPart = item.selectedColor ? ` [اللون: ${item.selectedColor}]` : '';
+      return `${idx + 1}. ${item.product.name}${colorPart} (الكمية: ${item.quantity}) — ${formatEGP(
+        item.product.price * item.quantity,
+        'ar'
+      )}`;
+    }),
     `--------------------------------`,
     `*الإجمالي:* ${formatEGP(total, 'ar')}`,
   ].filter(Boolean);
@@ -310,24 +344,37 @@ export function buildOrderFromCheckout(
     governorate: string;
     address: string;
     phone: string;
+    deliveryMethod?: DeliveryMethod;
+    paymentMethod?: PaymentMethod;
     notes?: string;
   }
 ): Order {
   const total = items.reduce((sum, i) => sum + i.product.price * i.quantity, 0);
   const trackingCode = generateTrackingCode();
+  const deliveryMethod = customer.deliveryMethod || 'delivery';
+  const paymentMethod = customer.paymentMethod || 'cod';
   return {
     id: `ord-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     trackingCode,
     customerName: customer.customerName.trim(),
-    governorate: customer.governorate.trim(),
-    address: customer.address.trim(),
+    governorate:
+      deliveryMethod === 'pickup'
+        ? customer.governorate.trim() || 'استلام من الفرع'
+        : customer.governorate.trim(),
+    address:
+      deliveryMethod === 'pickup'
+        ? customer.address.trim() || 'استلام مباشر من فرع وجيه ستور'
+        : customer.address.trim(),
     phone: customer.phone.trim(),
+    deliveryMethod,
+    paymentMethod,
     notes: customer.notes?.trim() || '',
     items: items.map((i) => ({
       productId: i.product.id,
       name: i.product.name,
       price: i.product.price,
       quantity: i.quantity,
+      ...(i.selectedColor ? { selectedColor: i.selectedColor } : {}),
     })),
     total,
     status: 'new',

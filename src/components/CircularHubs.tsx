@@ -8,6 +8,7 @@ interface CircularHubsProps {
   activeHub: HubKey;
   onSelectHub: (hub: HubKey) => void;
   cartCount: number;
+  newOrdersCount?: number;
   lang: Language;
 }
 
@@ -15,6 +16,7 @@ export const CircularHubs: React.FC<CircularHubsProps> = ({
   activeHub,
   onSelectHub,
   cartCount,
+  newOrdersCount = 0,
   lang,
 }) => {
   const hubs: Array<{
@@ -23,6 +25,7 @@ export const CircularHubs: React.FC<CircularHubsProps> = ({
     labelEn: string;
     icon: React.ReactNode;
     badge?: number;
+    isAlert?: boolean;
   }> = [
     {
       key: 'home',
@@ -60,6 +63,8 @@ export const CircularHubs: React.FC<CircularHubsProps> = ({
       labelAr: 'لوحة الأدمن',
       labelEn: 'Admin',
       icon: <ShieldCheck className="h-5 w-5 sm:h-6 sm:w-6" />,
+      badge: newOrdersCount,
+      isAlert: true,
     },
   ];
 
@@ -98,8 +103,12 @@ export const CircularHubs: React.FC<CircularHubsProps> = ({
                 {hub.icon}
                 {typeof hub.badge === 'number' && hub.badge > 0 && (
                   <span
-                    data-testid="hub-cart-count"
-                    className="absolute -top-1 -end-1 flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#111317] px-1 text-[11px] font-bold text-[#FFCC00] ring-2 ring-[#FFCC00] font-mono-num"
+                    data-testid={hub.key === 'cart' ? 'hub-cart-count' : 'hub-admin-orders-badge'}
+                    className={`absolute -top-1 -end-1 flex h-5 min-w-[20px] items-center justify-center rounded-full px-1 text-[11px] font-bold font-mono-num ${
+                      hub.isAlert
+                        ? 'bg-red-600 text-white ring-2 ring-white'
+                        : 'bg-[#111317] text-[#FFCC00] ring-2 ring-[#FFCC00]'
+                    }`}
                   >
                     {hub.badge}
                   </span>

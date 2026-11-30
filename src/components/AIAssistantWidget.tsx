@@ -3,13 +3,18 @@ import {
   BellRing,
   Bot,
   Check,
+  ChevronUp,
   Cloud,
   ExternalLink,
+  Mic,
+  MicOff,
   RotateCcw,
   Send,
   ShieldAlert,
   ShoppingCart,
   Sparkles,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
 import type {
@@ -26,6 +31,7 @@ import type {
 } from '../types/store';
 import type {
   AppModuleId,
+  GivyIntent,
   IncidentReport,
   ModuleHealthInfo,
   SessionMemoryState,
@@ -66,8 +72,43 @@ interface AIAssistantWidgetProps {
   stockAlerts?: StockAlertSubscription[];
   onAutoSubscribeStockAlert?: (modelTitle: string, phone?: string) => Promise<StockAlertSubscription>;
   onSaveBugReport: (reportText: string) => Promise<void> | void;
-  onAddToCart: (product: Product) => void;
+  onAddToCart: (product: Product, selectedColor?: string) => void;
   onOpenProduct: (product: Product) => void;
+}
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  0: SpeechRecognitionAlternativeLike;
+  isFinal: boolean;
+}
+
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionLike {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  maxAlternatives: number;
+  onresult: ((ev: SpeechRecognitionEventLike) => void) | null;
+  onerror: ((ev: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort?: () => void;
+}
+
+function cleanSpeechText(raw: string): string {
+  return raw
+    .replace(/https?:\/\/\S+/gi, '')
+    .replace(/[*_`~#>]/g, ' ')
+    .replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
@@ -101,15 +142,221 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
 }) => {
   const [input, setInput] = useState('');
   const [isTyping, setIsTyping] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
+  const [showAllMessages, setShowAllMessages] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [healingBanner, setHealingBanner] = useState<string | null>(null);
   const [alertPhones, setAlertPhones] = useState<Record<string, string>>({});
   const [savedAlertPhones, setSavedAlertPhones] = useState<Record<string, boolean>>({});
+
   const bottomRef = useRef<HTMLDivElement>(null);
+  const streamAbortRef = useRef<AbortController | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
+
+  const stopSpeechOutput = () => {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore browser synthesis errors
+      }
+    }
+    setSpeakingMsgId(null);
+  };
+
+  const stopVoiceInput = () => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
+    setIsListening(false);
+  };
 
   useEffect(() => {
     if (isOpen) {
       bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    } else {
+      stopSpeechOutput();
+      stopVoiceInput();
     }
-  }, [messages, isOpen]);
+  }, [messages, streamingText, isOpen]);
+
+  useEffect(() => {
+    return () => {
+      streamAbortRef.current?.abort();
+      stopSpeechOutput();
+      stopVoiceInput();
+    };
+  }, []);
+
+  const handleToggleSpeak = (msgId: string, rawText: string) => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      setVoiceNotice(
+        lang === 'ar'
+          ? 'قراءة الصوت غير مدعومة في هذا المتصفح، يمكنك استخدام المتصفح الحديث لتفعيل النطق.'
+          : 'Speech synthesis is unavailable in this browser.'
+      );
+      setTimeout(() => setVoiceNotice(null), 3500);
+      return;
+    }
+
+    if (speakingMsgId === msgId) {
+      stopSpeechOutput();
+      return;
+    }
+
+    stopSpeechOutput();
+    const clean = cleanSpeechText(rawText);
+    if (!clean) return;
+
+    try {
+      const utterance = new SpeechSynthesisUtterance(clean);
+      const hasArabic = /[\u0600-\u06FF]/.test(clean);
+      utterance.lang = hasArabic ? 'ar-EG' : 'en-US';
+      utterance.rate = 1.03;
+      utterance.pitch = 1.0;
+      utterance.onend = () => setSpeakingMsgId(null);
+      utterance.onerror = () => setSpeakingMsgId(null);
+      setSpeakingMsgId(msgId);
+      if (window.speechSynthesis.paused) {
+        window.speechSynthesis.resume();
+      }
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      setSpeakingMsgId(null);
+    }
+  };
+
+  const handleToggleMic = async () => {
+    if (isListening) {
+      stopVoiceInput();
+      return;
+    }
+
+    if (typeof window === 'undefined') return;
+    const SpeechRecCtor =
+      (window as unknown as { SpeechRecognition?: new () => SpeechRecognitionLike }).SpeechRecognition ||
+      (window as unknown as { webkitSpeechRecognition?: new () => SpeechRecognitionLike }).webkitSpeechRecognition;
+
+    if (!SpeechRecCtor) {
+      setVoiceNotice(
+        lang === 'ar'
+          ? 'التعرف الصوتي بالمايك متاح في Chrome / Edge أو متصفح الهاتف الحديث.'
+          : 'Voice dictation requires Chrome/Edge speech support.'
+      );
+      setTimeout(() => setVoiceNotice(null), 3500);
+      return;
+    }
+
+    stopSpeechOutput();
+    setVoiceNotice(null);
+
+    if (navigator.mediaDevices?.getUserMedia) {
+      try {
+        const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        micStream.getTracks().forEach((track) => track.stop());
+      } catch {
+        setVoiceNotice(
+          lang === 'ar'
+            ? 'يرجى السماح بإذن الميكروفون من إعدادات المتصفح للتحدث مع جيفي.'
+            : 'Please allow microphone permission to speak with Giffy.'
+        );
+        setTimeout(() => setVoiceNotice(null), 3500);
+        return;
+      }
+    }
+
+    try {
+      const rec = new SpeechRecCtor();
+      rec.lang = lang === 'ar' ? 'ar-EG' : 'en-US';
+      rec.interimResults = true;
+      rec.continuous = false;
+      rec.maxAlternatives = 1;
+
+      rec.onresult = (ev) => {
+        let collected = '';
+        for (let i = 0; i < ev.results.length; i++) {
+          const item = ev.results[i];
+          if (item?.[0]?.transcript) {
+            collected += item[0].transcript + ' ';
+          }
+        }
+        if (collected.trim()) {
+          setInput(collected.trim());
+        }
+      };
+
+      rec.onerror = (ev) => {
+        setIsListening(false);
+        recognitionRef.current = null;
+        if (ev?.error === 'not-allowed' || ev?.error === 'service-not-allowed') {
+          setVoiceNotice(
+            lang === 'ar'
+              ? 'يرجى السماح بإذن الميكروفون من إعدادات المتصفح للتحدث مع جيفي.'
+              : 'Please allow microphone permission to speak with Giffy.'
+          );
+          setTimeout(() => setVoiceNotice(null), 3500);
+        }
+      };
+
+      rec.onend = () => {
+        setIsListening(false);
+        recognitionRef.current = null;
+      };
+
+      recognitionRef.current = rec;
+      setIsListening(true);
+      rec.start();
+    } catch {
+      setIsListening(false);
+      recognitionRef.current = null;
+    }
+  };
+
+  const handleActivateSelfHeal = async () => {
+    streamAbortRef.current?.abort();
+    stopSpeechOutput();
+    stopVoiceInput();
+    setIsTyping(false);
+    setStreamingText('');
+    onResetConversation?.();
+    setHealingBanner(
+      lang === 'ar' ? 'جاري تنشيط نواة جيفي وإعادة ربط السحابة...' : 'Reactivating Giffy core...'
+    );
+
+    try {
+      const res = await fetch('/api/recover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ moduleId: 'gemini_api' }),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (Array.isArray(data?.modules)) {
+          const updated: Record<AppModuleId, ModuleHealthInfo> = { ...moduleHealth };
+          for (const mod of data.modules as ModuleHealthInfo[]) {
+            updated[mod.id] = mod;
+          }
+          onUpdateModuleHealth(updated);
+        }
+      }
+    } catch {
+      // client state reset is already applied cleanly
+    }
+
+    setHealingBanner(
+      lang === 'ar'
+        ? '✓ تم تنشيط جيفي ومسح الجلسة بنجاح — جاهز لخدمتك بأعلى سرعة!'
+        : '✓ Giffy AI reactivated & session refreshed!'
+    );
+    setTimeout(() => setHealingBanner(null), 3200);
+  };
 
   const registerUnavailableAlertIfNeeded = async (modelName?: string) => {
     if (!modelName || !onAutoSubscribeStockAlert) return undefined;
@@ -125,6 +372,8 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
     const trimmed = textToSend.trim();
     if (!trimmed || isTyping) return;
 
+    stopVoiceInput();
+
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       sender: 'user',
@@ -134,6 +383,7 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
     onAppendMessage(userMsg);
     setInput('');
     setIsTyping(true);
+    setStreamingText('');
 
     const followUp = resolveFollowUpWithMemory(trimmed, sessionMemory);
     const updatedMemory = updateMemoryFromTurn(sessionMemory, followUp.enrichedQuery);
@@ -193,7 +443,7 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
       }
 
       if (localResult.matchedByKnowledgeBase) {
-        await new Promise((r) => setTimeout(r, 120));
+        await new Promise((r) => setTimeout(r, 90));
         const alertId = await registerUnavailableAlertIfNeeded(
           localResult.unavailableRequestedModel
         );
@@ -235,12 +485,11 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
         .slice(0, 6)
         .map((m) => ({ q: m.item.question, a: m.item.answer }));
 
-      const trackingCodeMatch = trimmed.match(/\b(WG-[A-Z0-9-]{4,16})\b/i);
+      const trackingCodeMatch = trimmed.match(/\b(W[MG]-[A-Z0-9-]{3,16})\b/i);
       const matchedOrder = trackingCodeMatch
         ? orders.find((o) => o.trackingCode.toUpperCase() === trackingCodeMatch[1].toUpperCase())
         : undefined;
 
-      // Server-side Gemini + Google Search Grounding + 10,550 KB + Full App Context
       const safeStoreContext = {
         storeName: settings.storeName,
         address: settings.address,
@@ -261,6 +510,7 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
         cartSummary: cartItems.map((ci) => ({
           name: ci.product.name,
           quantity: ci.quantity,
+          selectedColor: ci.selectedColor,
           price: ci.product.price,
         })),
         matchedOrderStatus: matchedOrder
@@ -277,8 +527,10 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
           .map((p) => ({
             name: p.name,
             brand: p.brand,
+            model: p.model,
             condition: p.condition,
             price: p.price,
+            colors: p.colors,
             specs: p.specs,
             hasTax: p.hasTax,
             taxAmount: p.taxAmount,
@@ -287,12 +539,17 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
           })),
       };
 
-      const res = await fetch('/api/ai/chat', {
+      const controller = new AbortController();
+      streamAbortRef.current = controller;
+      const timeoutHandle = setTimeout(() => controller.abort(), 9_000);
+
+      const res = await fetch('/api/ai/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           message: followUp.enrichedQuery,
-          history: messages.slice(-10).map((m) => ({ sender: m.sender, text: m.text })),
+          history: messages.slice(-8).map((m) => ({ sender: m.sender, text: m.text })),
           sessionMemory: updatedMemory,
           intentHint: localResult.intent,
           unavailableModel: localResult.unavailableRequestedModel,
@@ -300,18 +557,92 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
           storeContext: safeStoreContext,
         }),
       });
-      const data = await res.json();
-      const serverMetadata = data.metadata || {};
+
+      if (!res.ok) {
+        clearTimeout(timeoutHandle);
+        throw new Error(`HTTP_${res.status}`);
+      }
+
+      let finalReply = '';
+      let finalSource = 'hybrid_kb_fallback';
+      let serverMetadata: Record<string, unknown> = {};
+
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('text/event-stream') && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder('utf-8');
+        let buffer = '';
+        let accumulated = '';
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split('\n');
+          buffer = lines.pop() ?? '';
+
+          for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line.startsWith('data:')) continue;
+            const jsonStr = line.slice(5).trim();
+            if (!jsonStr) continue;
+            try {
+              const evt = JSON.parse(jsonStr) as {
+                type?: string;
+                text?: string;
+                reply?: string;
+                source?: string;
+                metadata?: Record<string, unknown>;
+              };
+              if (evt.type === 'delta' && evt.text) {
+                accumulated += evt.text;
+                setStreamingText(accumulated);
+              } else if (evt.type === 'done') {
+                finalReply = evt.reply || accumulated;
+                finalSource = evt.source || 'gemini';
+                serverMetadata = evt.metadata || {};
+              }
+            } catch {
+              // skip malformed partial frame
+            }
+          }
+        }
+        if (!finalReply && accumulated) {
+          finalReply = accumulated;
+        }
+      } else {
+        const data = (await res.json()) as {
+          reply?: string;
+          source?: string;
+          metadata?: Record<string, unknown>;
+        };
+        finalReply = data.reply || '';
+        finalSource = data.source || 'hybrid_kb_fallback';
+        serverMetadata = data.metadata || {};
+      }
+
+      clearTimeout(timeoutHandle);
+      streamAbortRef.current = null;
+      setStreamingText('');
+
       const finalUnavailableModel =
-        localResult.unavailableRequestedModel || serverMetadata.unavailableModel;
+        localResult.unavailableRequestedModel ||
+        (serverMetadata.unavailableModel as string | undefined);
       const alertId = await registerUnavailableAlertIfNeeded(finalUnavailableModel);
 
-      const mergedMetadata = {
-        ...serverMetadata,
+      const baseServerMeta = serverMetadata as unknown as Partial<
+        NonNullable<ChatMessage['metadata']>
+      >;
+      const mergedMetadata: ChatMessage['metadata'] = {
+        ...baseServerMeta,
+        intent:
+          baseServerMeta.intent ||
+          localResult.intent ||
+          'general_knowledge',
         priceReferences:
           localResult.priceReferences && localResult.priceReferences.length > 0
             ? localResult.priceReferences
-            : serverMetadata.priceReferences,
+            : baseServerMeta.priceReferences,
         unavailableModel: finalUnavailableModel,
         stockAlertAutoSubscribed: Boolean(alertId),
         stockAlertId: alertId,
@@ -319,13 +650,15 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
         interactiveOptions:
           localResult.interactiveOptions && localResult.interactiveOptions.length > 0
             ? localResult.interactiveOptions
-            : serverMetadata.interactiveOptions,
+            : baseServerMeta.interactiveOptions,
         needsDiscoveryDomain:
-          localResult.needsDiscoveryDomain || serverMetadata.needsDiscoveryDomain,
+          localResult.needsDiscoveryDomain ||
+          baseServerMeta.needsDiscoveryDomain,
       };
+
       const nonGeminiText =
         localResult.text ||
-        data.reply ||
+        finalReply ||
         'تحت أمرك يا فندم! أنا "جيفي" معاك، قولي سؤالك أو اسم الموبايل اللي بتدور عليه وأنا أساعدك فوراً ❤️📱';
 
       const allowCards =
@@ -336,12 +669,14 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
       onAppendMessage({
         id: `a-${Date.now()}`,
         sender: 'ai',
-        text: data.source === 'gemini' && data.reply ? data.reply : nonGeminiText,
+        text: finalSource === 'gemini' && finalReply ? finalReply : nonGeminiText,
         timestamp: new Date().toISOString(),
         suggestedProducts: allowCards ? localResult.suggestedProducts : undefined,
         metadata: mergedMetadata,
       });
     } catch {
+      streamAbortRef.current = null;
+      setStreamingText('');
       const alertId = await registerUnavailableAlertIfNeeded(
         localResult?.unavailableRequestedModel
       );
@@ -399,13 +734,17 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
           'vivo X300 Pro specs & external price',
         ];
 
+  const hiddenCount = Math.max(0, messages.length - 20);
+  const visibleMessages = showAllMessages ? messages : messages.slice(-20);
+
   return (
     <>
       {/* Floating AI Assistant Trigger */}
       <button
         type="button"
         onClick={onToggle}
-        className="fixed bottom-24 md:bottom-5 start-3 md:start-5 z-40 inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#111317] px-3.5 py-2 text-xs font-extrabold text-[#FFCC00] shadow-xl ring-2 ring-[#FFCC00] transition hover:scale-105"
+        data-testid="open-giffy-ai-btn"
+        className="fixed bottom-24 md:bottom-5 start-3 md:start-5 z-40 inline-flex min-h-[44px] items-center gap-2 rounded-full bg-[#111317] px-3.5 py-2 text-xs font-extrabold text-[#FFCC00] shadow-xl ring-2 ring-[#FFCC00] transition hover:scale-105 whitespace-nowrap shrink-0"
         aria-label={lang === 'ar' ? 'فتح مساعد وجيه الذكي (جيفي)' : 'Open Wageeh Smart Assistant'}
       >
         <Bot className="h-5 w-5 shrink-0" />
@@ -423,57 +762,70 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
           aria-label={lang === 'ar' ? 'محادثة جيفي مساعد G Store الذكي' : 'Givy AI Chat'}
         >
           <div
-            className="flex h-[85vh] sm:h-[650px] w-full sm:max-w-md flex-col overflow-hidden rounded-t-3xl sm:rounded-2xl border shadow-2xl"
+            className="flex h-[88vh] sm:h-[660px] w-full sm:max-w-[480px] flex-col overflow-hidden rounded-t-3xl sm:rounded-2xl border shadow-2xl"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-hairline)',
               color: 'var(--text-primary)',
             }}
           >
-            {/* Header */}
-            <div className="flex items-center justify-between bg-[#111317] px-4 py-3.5 text-white">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-[#FFCC00] text-[#111317]">
-                  <Sparkles className="h-5 w-5" />
+            {/* Genius 3D Glassmorphic Orbital Header */}
+            <div className="relative overflow-hidden bg-gradient-to-l from-[#111317] via-[#171B24] to-[#0D1117] px-3.5 py-3 text-white border-b border-white/10">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="givy-3d-orb-shell shrink-0" aria-hidden="true">
+                    <div className="givy-3d-orb-ring-2" />
+                    <div className="givy-3d-orb-ring" />
+                    <div className="givy-3d-orb-core">
+                      <Sparkles className="h-3.5 w-3.5" />
+                    </div>
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-[13px] font-extrabold truncate flex items-center gap-1.5">
+                      <span>{lang === 'ar' ? 'جيفي 3D — وجيه ستور' : 'Giffy 3D — Smart AI'}</span>
+                    </h2>
+                    <p className="text-[10.5px] text-[#FFCC00] flex items-center gap-1 truncate">
+                      <Cloud className="h-3 w-3 shrink-0" />
+                      <span>
+                        {lang === 'ar'
+                          ? `بث فوري · صوت · 106K+ سؤال (${knowledgeBase.length})`
+                          : `Live Stream · Voice TTS/STT · Cloud (${cloudSyncStatus.state})`}
+                      </span>
+                    </p>
+                  </div>
                 </div>
-                <div className="min-w-0">
-                  <h2 className="text-sm font-extrabold truncate">
-                    {lang === 'ar' ? 'جيفي — مساعد G Store / وجيه ستور' : 'Givy — G Store Smart AI'}
-                  </h2>
-                  <p className="text-[11px] text-[#FFCC00] flex items-center gap-1 truncate">
-                    <Cloud className="h-3 w-3 shrink-0" />
-                    <span>
-                      {lang === 'ar'
-                        ? `Gemini + بحث جوجل + 106K+ سؤال مصري (${knowledgeBase.length} سحابي)`
-                        : `Gemini + Google Search + Cloud (${cloudSyncStatus.state})`}
-                    </span>
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-1">
-                {onResetConversation && (
+
+                <div className="flex items-center gap-1.5 shrink-0">
                   <button
                     type="button"
-                    onClick={onResetConversation}
-                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white/80 hover:bg-white/10"
-                    aria-label={lang === 'ar' ? 'بدء محادثة جديدة' : 'New chat'}
-                    title={lang === 'ar' ? 'محادثة جديدة' : 'New chat'}
+                    onClick={handleActivateSelfHeal}
+                    data-testid="ai-activate-reset-btn"
+                    className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg bg-[#FFCC00]/15 border border-[#FFCC00]/45 px-2.5 text-[11px] font-extrabold text-[#FFCC00] hover:bg-[#FFCC00] hover:text-[#111317] transition whitespace-nowrap"
+                    aria-label={lang === 'ar' ? 'تنشيط الذكاء الاصطناعي' : 'Reactivate AI'}
+                    title={lang === 'ar' ? 'تنشيط الذكاء الاصطناعي وإعادة الربط' : 'Reset & Activate AI'}
                   >
-                    <RotateCcw className="h-4 w-4" />
+                    <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                    <span>{lang === 'ar' ? 'تنشيط الذكاء الاصطناعي' : 'Reset AI'}</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={onToggle}
-                  className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-white hover:bg-white/10"
-                  aria-label={lang === 'ar' ? 'إغلاق المساعد الذكي' : 'Close AI chat'}
-                >
-                  <X className="h-5 w-5" />
-                </button>
+                  <button
+                    type="button"
+                    onClick={onToggle}
+                    className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-white hover:bg-white/10"
+                    aria-label={lang === 'ar' ? 'إغلاق المساعد الذكي' : 'Close AI chat'}
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
               </div>
             </div>
 
-            {restoredMemoryNotice && (
+            {healingBanner && (
+              <div className="bg-emerald-500/15 px-3 py-1.5 text-[11px] font-extrabold text-emerald-700 dark:text-emerald-300 border-b border-emerald-500/25">
+                {healingBanner}
+              </div>
+            )}
+
+            {restoredMemoryNotice && !healingBanner && (
               <div className="bg-emerald-500/15 px-3 py-1.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 border-b border-emerald-500/20">
                 {lang === 'ar'
                   ? '✓ تم استرجاع ذاكرة محادثتك الأخيرة بأمان من النسخة الاحتياطية.'
@@ -505,15 +857,36 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
               ))}
             </div>
 
-            {/* Messages */}
+            {/* Messages (capped at latest 20 active messages to keep DOM crisp & fast) */}
             <div className="flex-1 overflow-y-auto p-4 space-y-3">
-              {messages.map((m) => (
+              {hiddenCount > 0 && !showAllMessages && (
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setShowAllMessages(true)}
+                    className="inline-flex items-center gap-1 rounded-full border px-3 py-1 text-[11px] font-bold opacity-80 hover:opacity-100 hover:border-[#FFCC00]"
+                    style={{
+                      borderColor: 'var(--border-hairline)',
+                      backgroundColor: 'var(--bg-surface-muted)',
+                    }}
+                  >
+                    <ChevronUp className="h-3.5 w-3.5" />
+                    <span>
+                      {lang === 'ar'
+                        ? `عرض ${hiddenCount} رسالة أقدم`
+                        : `Show ${hiddenCount} older messages`}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {visibleMessages.map((m) => (
                 <div
                   key={m.id}
                   className={`flex flex-col ${m.sender === 'user' ? 'items-end' : 'items-start'}`}
                 >
                   <div
-                    className={`max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed whitespace-pre-line ${
+                    className={`relative max-w-[90%] rounded-2xl px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed whitespace-pre-line ${
                       m.sender === 'user'
                         ? 'bg-[#FFCC00] text-[#111317] font-bold'
                         : m.isOrderNotification
@@ -537,6 +910,43 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
                       ) : (
                         <React.Fragment key={idx}>{seg}</React.Fragment>
                       )
+                    )}
+
+                    {/* TTS Speaker Toggle on AI Bubbles */}
+                    {m.sender === 'ai' && (
+                      <div className="mt-2 flex items-center justify-end gap-1.5 border-t border-black/10 dark:border-white/10 pt-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleToggleSpeak(m.id, m.text)}
+                          data-testid="ai-tts-btn"
+                          className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[10px] font-extrabold transition ${
+                            speakingMsgId === m.id
+                              ? 'bg-[#FFCC00] text-[#111317]'
+                              : 'opacity-70 hover:opacity-100 hover:bg-black/5 dark:hover:bg-white/10'
+                          }`}
+                          aria-label={
+                            speakingMsgId === m.id
+                              ? lang === 'ar'
+                                ? 'إيقاف القراءة الصوتية'
+                                : 'Stop speaking'
+                              : lang === 'ar'
+                                ? 'استمع للرد صوتياً'
+                                : 'Read response aloud'
+                          }
+                        >
+                          {speakingMsgId === m.id ? (
+                            <>
+                              <VolumeX className="h-3 w-3 shrink-0" />
+                              <span>{lang === 'ar' ? 'إيقاف الصوت' : 'Stop'}</span>
+                            </>
+                          ) : (
+                            <>
+                              <Volume2 className="h-3 w-3 shrink-0" />
+                              <span>{lang === 'ar' ? 'استماع 🔊' : 'Listen 🔊'}</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
                     )}
                   </div>
 
@@ -688,7 +1098,7 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={() => onAddToCart(sp)}
+                            onClick={() => onAddToCart(sp, sp.colors?.[0])}
                             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#FFCC00] text-[#111317]"
                             aria-label={`أضف ${sp.name} للسلة`}
                           >
@@ -700,17 +1110,43 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
                   )}
                 </div>
               ))}
-              {isTyping && (
-                <div className="text-xs opacity-60 px-2">
-                  {lang === 'ar'
-                    ? 'جيفي بيفكر ويبحث في المصادر...'
-                    : 'Givy is thinking & searching sources...'}
+
+              {/* Progressive Live SSE Streaming Bubble */}
+              {streamingText && (
+                <div className="flex flex-col items-start" data-testid="ai-streaming-bubble">
+                  <div
+                    className="max-w-[90%] rounded-2xl border px-3.5 py-2.5 text-xs sm:text-sm leading-relaxed whitespace-pre-line"
+                    style={{
+                      backgroundColor: 'var(--bg-surface-muted)',
+                      borderColor: 'var(--wageeh-gold, #FFCC00)',
+                    }}
+                  >
+                    {streamingText}
+                    <span className="inline-block h-3.5 w-1.5 ms-1 align-middle bg-[#FFCC00] animate-pulse" />
+                  </div>
+                </div>
+              )}
+
+              {isTyping && !streamingText && (
+                <div className="flex items-center gap-2 text-xs opacity-70 px-2">
+                  <span className="inline-block h-2 w-2 rounded-full bg-[#FFCC00] animate-ping" />
+                  <span>
+                    {lang === 'ar'
+                      ? 'جيفي بيفكر ويبحث في المصادر...'
+                      : 'Giffy is thinking & streaming live...'}
+                  </span>
                 </div>
               )}
               <div ref={bottomRef} />
             </div>
 
-            {/* Input */}
+            {voiceNotice && (
+              <div className="border-t border-amber-500/25 bg-amber-500/10 px-3 py-1.5 text-[11px] font-bold text-amber-800 dark:text-amber-300">
+                {voiceNotice}
+              </div>
+            )}
+
+            {/* Input with Mic STT + Send */}
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -719,19 +1155,62 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
               className="flex items-center gap-2 border-t p-3"
               style={{ borderColor: 'var(--border-hairline)' }}
             >
+              <button
+                type="button"
+                onClick={handleToggleMic}
+                data-testid="ai-mic-btn"
+                className={`inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition ${
+                  isListening
+                    ? 'border-red-500 bg-red-600 text-white shadow-md'
+                    : 'hover:border-[#FFCC00]'
+                }`}
+                style={
+                  !isListening
+                    ? {
+                        borderColor: 'var(--border-hairline)',
+                        backgroundColor: 'var(--bg-surface-muted)',
+                      }
+                    : undefined
+                }
+                aria-label={
+                  isListening
+                    ? lang === 'ar'
+                      ? 'إيقاف الميكروفون'
+                      : 'Stop voice dictation'
+                    : lang === 'ar'
+                      ? 'تحدث بالمايكروفون'
+                      : 'Voice input'
+                }
+                title={lang === 'ar' ? 'تحدث مع جيفي بالصوت 🎙️' : 'Speak to Giffy 🎙️'}
+              >
+                {isListening ? (
+                  <div className="flex items-center gap-0.5" aria-hidden="true">
+                    <span className="voice-wave-bar" style={{ animationDelay: '0ms' }} />
+                    <span className="voice-wave-bar" style={{ animationDelay: '150ms' }} />
+                    <span className="voice-wave-bar" style={{ animationDelay: '300ms' }} />
+                  </div>
+                ) : (
+                  <Mic className="h-4.5 w-4.5" />
+                )}
+              </button>
+
               <input
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 placeholder={
-                  lang === 'ar'
-                    ? 'اسأل جيفي بأي لغة أو صيغة، أو عن نزول أي موبايل، أو هزر معاه...'
-                    : 'Ask Givy anything in any language...'
+                  isListening
+                    ? lang === 'ar'
+                      ? 'بتسمعك دلوقتي... اتكلم براحتك 🎙️'
+                      : 'Listening... speak now 🎙️'
+                    : lang === 'ar'
+                      ? 'اسأل جيفي بأي لغة، أو استخدم المايك 🎙️...'
+                      : 'Ask Giffy or tap the mic 🎙️...'
                 }
-                aria-label={lang === 'ar' ? 'اكتب رسالتك لمساعد جيفي' : 'Type message to Givy AI'}
+                aria-label={lang === 'ar' ? 'اكتب رسالتك لمساعد جيفي' : 'Type message to Giffy AI'}
                 className="h-11 flex-1 rounded-xl border px-3 text-sm outline-none focus:border-[#FFCC00]"
                 style={{
-                  borderColor: 'var(--border-hairline)',
+                  borderColor: isListening ? '#EF4444' : 'var(--border-hairline)',
                   backgroundColor: 'var(--bg-surface-muted)',
                 }}
               />
@@ -741,7 +1220,11 @@ export const AIAssistantWidget: React.FC<AIAssistantWidgetProps> = ({
                 className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#FFCC00] text-[#111317] disabled:opacity-50"
                 aria-label={lang === 'ar' ? 'إرسال' : 'Send'}
               >
-                <Send className="h-4.5 w-4.5" />
+                {isListening && !input.trim() ? (
+                  <MicOff className="h-4.5 w-4.5" />
+                ) : (
+                  <Send className="h-4.5 w-4.5" />
+                )}
               </button>
             </form>
           </div>
